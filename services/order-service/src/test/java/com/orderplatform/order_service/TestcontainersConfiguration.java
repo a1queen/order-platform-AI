@@ -12,7 +12,7 @@ import org.testcontainers.utility.DockerImageName;
  * The JVM-based Kafka image is used instead of kafka-native for more reliable startup in CI.
  */
 @TestConfiguration(proxyBeanMethods = false)
-class TestcontainersConfiguration {
+public class TestcontainersConfiguration {
 
 	@Bean
 	@ServiceConnection
