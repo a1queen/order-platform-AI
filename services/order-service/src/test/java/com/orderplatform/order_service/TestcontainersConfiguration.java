@@ -9,6 +9,7 @@ import org.testcontainers.utility.DockerImageName;
 
 /**
  * Testcontainers setup for integration tests. Image versions are pinned to match docker-compose.yml.
+ * The JVM-based Kafka image is used instead of kafka-native for more reliable startup in CI.
  */
 @TestConfiguration(proxyBeanMethods = false)
 class TestcontainersConfiguration {
@@ -16,7 +17,7 @@ class TestcontainersConfiguration {
 	@Bean
 	@ServiceConnection
 	KafkaContainer kafkaContainer() {
-		return new KafkaContainer(DockerImageName.parse("apache/kafka-native:4.3.1"));
+		return new KafkaContainer(DockerImageName.parse("apache/kafka:4.3.1"));
 	}
 
 	@Bean
