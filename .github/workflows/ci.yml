@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, dev  ]
+  pull_request:
+    branches: [ main, dev  ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [ order-service, payment-service ]
+
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Java 25 and Maven cache
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+          cache-dependency-path: services/${{ matrix.service }}/pom.xml
+
+      # Safety net in case the executable bit is lost (e.g. files committed from Windows).
+      - name: Make Maven wrapper executable
+        run: chmod +x mvnw
+
+      # Runs unit tests (surefire) and *IT integration tests with Testcontainers (failsafe).
+      - name: Build and verify
+        run: ./mvnw -B verify --no-transfer-progress
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: test-reports-${{ matrix.service }}
+          path: |
+            services/${{ matrix.service }}/target/surefire-reports/
+            services/${{ matrix.service }}/target/failsafe-reports/
+          retention-days: 7
