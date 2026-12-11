@@ -25,7 +25,7 @@ abstract class AbstractOrderApiIT {
 
 	@BeforeEach
 	void setUpBase() {
-		jdbcClient.sql("TRUNCATE TABLE order_items, orders").update();
+		jdbcClient.sql("TRUNCATE TABLE outbox_events, order_items, orders").update();
 		restClient = RestTestClient.bindToServer()
 				.baseUrl("http://localhost:" + port)
 				.build();
@@ -37,6 +37,10 @@ abstract class AbstractOrderApiIT {
 
 	protected int countOrderItems() {
 		return jdbcClient.sql("SELECT COUNT(*) FROM order_items").query(Integer.class).single();
+	}
+
+	protected int countOutboxEvents() {
+		return jdbcClient.sql("SELECT COUNT(*) FROM outbox_events").query(Integer.class).single();
 	}
 
 }

@@ -87,6 +87,11 @@ class CreateOrderConcurrencyIT extends AbstractOrderApiIT {
 
 		assertThat(countOrders()).isEqualTo(1);
 		assertThat(countOrderItems()).isEqualTo(2);
+		assertThat(countOutboxEvents()).isEqualTo(1);
+		UUID outboxAggregateId = jdbcClient.sql("SELECT aggregate_id FROM outbox_events")
+				.query(UUID.class)
+				.single();
+		assertThat(outboxAggregateId).isEqualTo(UUID.fromString(winningOrderId));
 	}
 
 	@RepeatedTest(5)
@@ -174,11 +179,16 @@ class CreateOrderConcurrencyIT extends AbstractOrderApiIT {
 				: new BigDecimal("30.0000");
 
 		assertThat(countOrderItems()).isEqualTo(expectedItemCount);
+		assertThat(countOutboxEvents()).isEqualTo(1);
 		BigDecimal persistedTotal = jdbcClient.sql("SELECT total_amount FROM orders WHERE id = ?")
 				.param(winningOrderId)
 				.query(BigDecimal.class)
 				.single();
+		UUID outboxAggregateId = jdbcClient.sql("SELECT aggregate_id FROM outbox_events")
+				.query(UUID.class)
+				.single();
 		assertThat(persistedTotal).isEqualTo(expectedTotal);
+		assertThat(outboxAggregateId).isEqualTo(winningOrderId);
 	}
 
 	private List<CapturedResponse> executeConcurrently(String idempotencyKey, List<String> payloads) throws Exception {

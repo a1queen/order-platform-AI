@@ -4,9 +4,11 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
+import com.orderplatform.order_service.application.event.OrderCreatedEvent;
 import com.orderplatform.order_service.application.port.StoredOrder;
 import com.orderplatform.order_service.domain.Order;
 import com.orderplatform.order_service.domain.OrderStatus;
@@ -29,7 +31,7 @@ class CreateOrderServiceTest {
 	private final CreateOrderService service = new CreateOrderService(repository, hasher, FIXED_CLOCK);
 
 	@Test
-	void createsAndPersistsOrderWithCanonicalRequestHash() {
+	void createsAndPersistsOrderWithCanonicalRequestHashAndOrderCreatedEvent() {
 		CreateOrderCommand command = new CreateOrderCommand(
 				"idem-key-1",
 				CUSTOMER_ID,
@@ -49,6 +51,23 @@ class CreateOrderServiceTest {
 		assertThat(repository.insertCount()).isEqualTo(1);
 		assertThat(repository.findByIdempotencyKey("idem-key-1"))
 				.contains(new StoredOrder(order, hasher.hash(order)));
+
+		assertThat(repository.outboxEvents()).hasSize(1);
+		OrderCreatedEvent event = repository.outboxEvents().getFirst();
+		assertThat(event.eventId()).isNotNull();
+		assertThat(event.eventType()).isEqualTo(OrderCreatedEvent.EVENT_TYPE);
+		assertThat(event.schemaVersion()).isEqualTo(OrderCreatedEvent.SCHEMA_VERSION);
+		assertThat(event.occurredAt()).isEqualTo(order.createdAt());
+		assertThat(event.aggregateType()).isEqualTo(OrderCreatedEvent.AGGREGATE_TYPE);
+		assertThat(event.aggregateId()).isEqualTo(order.id());
+		assertThat(event.payload().orderId()).isEqualTo(order.id());
+		assertThat(event.payload().customerId()).isEqualTo(CUSTOMER_ID);
+		assertThat(event.payload().currency()).isEqualTo("EUR");
+		assertThat(event.payload().totalAmount()).isEqualTo(new BigDecimal("25.0000"));
+		assertThat(event.payload().status()).isEqualTo(OrderStatus.CREATED);
+		assertThat(event.payload().items()).containsExactly(
+				new OrderCreatedEvent.Item(PRODUCT_A, 2, new BigDecimal("12.5000"))
+		);
 	}
 
 	@Test
@@ -80,6 +99,7 @@ class CreateOrderServiceTest {
 		assertThat(replayed.order()).isEqualTo(created.order());
 		assertThat(repository.size()).isEqualTo(1);
 		assertThat(repository.insertCount()).isEqualTo(1);
+		assertThat(repository.outboxEvents()).hasSize(1);
 	}
 
 	@Test
@@ -106,6 +126,7 @@ class CreateOrderServiceTest {
 
 		assertThat(repository.size()).isEqualTo(1);
 		assertThat(repository.insertCount()).isEqualTo(1);
+		assertThat(repository.outboxEvents()).hasSize(1);
 		assertThat(repository.findById(created.order().id())).contains(created.order());
 	}
 
@@ -131,6 +152,7 @@ class CreateOrderServiceTest {
 		assertThat(result).isInstanceOf(CreateOrderResult.Replayed.class);
 		assertThat(result.order()).isEqualTo(winningOrder);
 		assertThat(repository.size()).isEqualTo(1);
+		assertThat(repository.outboxEvents()).isEmpty();
 	}
 
 	@Test
@@ -156,6 +178,7 @@ class CreateOrderServiceTest {
 						.isEqualTo("idem-race-diff"));
 
 		assertThat(repository.size()).isEqualTo(1);
+		assertThat(repository.outboxEvents()).isEmpty();
 		assertThat(repository.findById(winningOrder.id())).contains(winningOrder);
 	}
 
@@ -181,6 +204,7 @@ class CreateOrderServiceTest {
 				.isInstanceOf(OrderValidationException.class);
 
 		assertThat(repository.interactionCount()).isEqualTo(interactionsAfterFirstCreate);
+		assertThat(repository.outboxEvents()).hasSize(1);
 	}
 
 	@Test
@@ -200,6 +224,7 @@ class CreateOrderServiceTest {
 						.containsExactlyInAnyOrder("Idempotency-Key", "currency", "items[0].quantity"));
 
 		assertThat(repository.interactionCount()).isZero();
+		assertThat(repository.outboxEvents()).isEmpty();
 	}
 
 	@Test
@@ -218,6 +243,26 @@ class CreateOrderServiceTest {
 						.containsExactly("Idempotency-Key"));
 
 		assertThat(repository.interactionCount()).isZero();
+		assertThat(repository.outboxEvents()).isEmpty();
+	}
+
+	@Test
+	void rejectsNullItemElementBeforeTouchingRepository() {
+		CreateOrderCommand nullItemCommand = new CreateOrderCommand(
+				"idem-null-item",
+				CUSTOMER_ID,
+				"EUR",
+				Collections.singletonList(null)
+		);
+
+		assertThatThrownBy(() -> service.create(nullItemCommand))
+				.isInstanceOf(OrderValidationException.class)
+				.satisfies(ex -> assertThat(((OrderValidationException) ex).getViolations())
+						.extracting(ValidationViolation::field)
+						.containsExactly("items[0]"));
+
+		assertThat(repository.interactionCount()).isZero();
+		assertThat(repository.outboxEvents()).isEmpty();
 	}
 
 }

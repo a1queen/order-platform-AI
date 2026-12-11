@@ -5,7 +5,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
+import com.orderplatform.order_service.application.event.OrderCreatedEvent;
 import com.orderplatform.order_service.application.port.DuplicateIdempotencyKeyException;
 import com.orderplatform.order_service.application.port.OrderRepository;
 import com.orderplatform.order_service.application.port.StoredOrder;
@@ -46,8 +48,9 @@ public class CreateOrderService {
 				return resolveExisting(idempotencyKey, requestHash, existing.get());
 			}
 
+			OrderCreatedEvent event = OrderCreatedEvent.from(UUID.randomUUID(), order);
 			try {
-				orderRepository.insert(order, idempotencyKey, requestHash);
+				orderRepository.insert(order, idempotencyKey, requestHash, event);
 				return new CreateOrderResult.Created(order);
 			}
 			catch (DuplicateIdempotencyKeyException ex) {

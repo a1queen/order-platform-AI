@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderplatform.com/contracts/events/order-created.v1.schema.json",
+  "title": "OrderCreatedEventV1",
+  "description": "Published by order-service to order.events when a new order is created.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "eventId",
+    "eventType",
+    "schemaVersion",
+    "occurredAt",
+    "aggregateId",
+    "payload"
+  ],
+  "properties": {
+    "eventId": {
+      "$ref": "#/$defs/uuid"
+    },
+    "eventType": {
+      "type": "string",
+      "const": "order.created"
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{6}Z$"
+    },
+    "aggregateId": {
+      "$ref": "#/$defs/uuid"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "orderId",
+        "customerId",
+        "currency",
+        "totalAmount",
+        "status",
+        "items"
+      ],
+      "properties": {
+        "orderId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "customerId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "totalAmount": {
+          "$ref": "#/$defs/positiveMonetaryAmount"
+        },
+        "status": {
+          "type": "string",
+          "const": "CREATED"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "productId",
+              "quantity",
+              "unitPrice"
+            ],
+            "properties": {
+              "productId": {
+                "$ref": "#/$defs/uuid"
+              },
+              "quantity": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "unitPrice": {
+                "$ref": "#/$defs/positiveMonetaryAmount"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "positiveMonetaryAmount": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d{0,14})\\.\\d{4}$",
+      "not": {
+        "const": "0.0000"
+      }
+    }
+  }
+}

@@ -1,19 +1,25 @@
 package com.orderplatform.order_service.infrastructure.persistence;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
+import com.orderplatform.order_service.application.event.OrderCreatedEvent;
 import com.orderplatform.order_service.application.port.DuplicateIdempotencyKeyException;
 import com.orderplatform.order_service.application.port.OrderRepository;
 import com.orderplatform.order_service.application.port.StoredOrder;
 import com.orderplatform.order_service.domain.Order;
 import com.orderplatform.order_service.domain.OrderItem;
+import com.orderplatform.order_service.infrastructure.outbox.OutboxEventJsonSerializer;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Repository
@@ -21,37 +27,58 @@ class JpaOrderRepositoryAdapter implements OrderRepository {
 
 	static final String IDEMPOTENCY_KEY_CONSTRAINT = "uk_orders_idempotency_key";
 
-	private final SpringDataOrderRepository repository;
+	private final SpringDataOrderRepository orderRepository;
+	private final SpringDataOutboxEventRepository outboxEventRepository;
+	private final OutboxEventJsonSerializer outboxEventJsonSerializer;
+	private final Clock clock;
 
-	JpaOrderRepositoryAdapter(SpringDataOrderRepository repository) {
-		this.repository = Objects.requireNonNull(repository, "repository must not be null");
+	JpaOrderRepositoryAdapter(
+			SpringDataOrderRepository orderRepository,
+			SpringDataOutboxEventRepository outboxEventRepository,
+			OutboxEventJsonSerializer outboxEventJsonSerializer,
+			Clock clock
+	) {
+		this.orderRepository = Objects.requireNonNull(orderRepository, "orderRepository must not be null");
+		this.outboxEventRepository = Objects.requireNonNull(
+				outboxEventRepository,
+				"outboxEventRepository must not be null"
+		);
+		this.outboxEventJsonSerializer = Objects.requireNonNull(
+				outboxEventJsonSerializer,
+				"outboxEventJsonSerializer must not be null"
+		);
+		this.clock = Objects.requireNonNull(clock, "clock must not be null");
 	}
 
 	@Override
 	@Transactional(readOnly = true)
 	public Optional<Order> findById(UUID id) {
 		Objects.requireNonNull(id, "id must not be null");
-		return repository.findById(id).map(JpaOrderRepositoryAdapter::toDomain);
+		return orderRepository.findById(id).map(JpaOrderRepositoryAdapter::toDomain);
 	}
 
 	@Override
 	@Transactional(readOnly = true)
 	public Optional<StoredOrder> findByIdempotencyKey(String idempotencyKey) {
 		Objects.requireNonNull(idempotencyKey, "idempotencyKey must not be null");
-		return repository.findByIdempotencyKey(idempotencyKey)
+		return orderRepository.findByIdempotencyKey(idempotencyKey)
 				.map(entity -> new StoredOrder(toDomain(entity), entity.getRequestHash()));
 	}
 
 	@Override
-	@Transactional
-	public void insert(Order order, String idempotencyKey, String requestHash) {
+	@Transactional(propagation = Propagation.REQUIRES_NEW)
+	public void insert(Order order, String idempotencyKey, String requestHash, OrderCreatedEvent event) {
 		Objects.requireNonNull(order, "order must not be null");
 		Objects.requireNonNull(idempotencyKey, "idempotencyKey must not be null");
 		Objects.requireNonNull(requestHash, "requestHash must not be null");
+		Objects.requireNonNull(event, "event must not be null");
+		if (!order.id().equals(event.aggregateId())) {
+			throw new IllegalArgumentException("event.aggregateId must match order.id");
+		}
 
-		OrderJpaEntity entity = toEntity(order, idempotencyKey, requestHash);
+		OrderJpaEntity orderEntity = toEntity(order, idempotencyKey, requestHash);
 		try {
-			repository.saveAndFlush(entity);
+			orderRepository.saveAndFlush(orderEntity);
 		}
 		catch (DataIntegrityViolationException ex) {
 			if (isIdempotencyKeyViolation(ex)) {
@@ -59,6 +86,19 @@ class JpaOrderRepositoryAdapter implements OrderRepository {
 			}
 			throw ex;
 		}
+
+		String payloadJson = outboxEventJsonSerializer.serialize(event);
+		Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+		OutboxEventJpaEntity outboxEntity = OutboxEventJpaEntity.pending(
+				event.eventId(),
+				event.aggregateType(),
+				event.aggregateId(),
+				event.eventType(),
+				event.schemaVersion(),
+				payloadJson,
+				now
+		);
+		outboxEventRepository.saveAndFlush(outboxEntity);
 	}
 
 	private static OrderJpaEntity toEntity(Order order, String idempotencyKey, String requestHash) {
