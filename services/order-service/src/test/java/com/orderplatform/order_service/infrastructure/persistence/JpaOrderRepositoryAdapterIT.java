@@ -4,9 +4,17 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.orderplatform.order_service.TestcontainersConfiguration;
 import com.orderplatform.order_service.application.OrderRequestHasher;
@@ -17,6 +25,7 @@ import com.orderplatform.order_service.domain.Order;
 import com.orderplatform.order_service.domain.OrderItem;
 import com.orderplatform.order_service.domain.OrderStatus;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -120,7 +129,10 @@ class JpaOrderRepositoryAdapterIT {
 		Order second = Order.create(
 				CUSTOMER_ID,
 				"EUR",
-				List.of(new Order.ItemSpec(PRODUCT_B, 2, new BigDecimal("25.00"))),
+				List.of(
+						new Order.ItemSpec(PRODUCT_A, 1, new BigDecimal("15.00")),
+						new Order.ItemSpec(PRODUCT_B, 2, new BigDecimal("25.00"))
+				),
 				FIXED_CLOCK
 		);
 		String firstHash = hasher.hash(first);
@@ -134,7 +146,9 @@ class JpaOrderRepositoryAdapterIT {
 						.isEqualTo("idem-key-dup"));
 
 		Integer orderCount = jdbcClient.sql("SELECT COUNT(*) FROM orders").query(Integer.class).single();
+		Integer itemCount = jdbcClient.sql("SELECT COUNT(*) FROM order_items").query(Integer.class).single();
 		assertThat(orderCount).isEqualTo(1);
+		assertThat(itemCount).isEqualTo(1);
 		assertThat(orderRepository.findByIdempotencyKey("idem-key-dup"))
 				.contains(new StoredOrder(first, firstHash));
 	}
@@ -163,6 +177,78 @@ class JpaOrderRepositoryAdapterIT {
 		assertThatThrownBy(() -> orderRepository.insert(samePrimaryKeyDifferentIdempotencyKey, "idem-key-pk-2", hash))
 				.isInstanceOf(DataIntegrityViolationException.class)
 				.isNotInstanceOf(DuplicateIdempotencyKeyException.class);
+	}
+
+	@RepeatedTest(5)
+	void concurrentInsertsWithSameIdempotencyKeyAllowExactlyOneWinner() throws Exception {
+		int threadCount = 10;
+		String sharedKey = "idem-key-concurrent-" + UUID.randomUUID();
+		CountDownLatch ready = new CountDownLatch(threadCount);
+		CountDownLatch startGate = new CountDownLatch(1);
+
+		List<Order> winners = Collections.synchronizedList(new ArrayList<>());
+		AtomicInteger duplicateCount = new AtomicInteger();
+		List<Throwable> unexpectedErrors = Collections.synchronizedList(new ArrayList<>());
+
+		try (ExecutorService executor = Executors.newFixedThreadPool(threadCount)) {
+			List<Future<?>> futures = new ArrayList<>();
+			for (int i = 0; i < threadCount; i++) {
+				int itemCount = (i % 3) + 1;
+				List<Order.ItemSpec> specs = new ArrayList<>(itemCount);
+				for (int j = 0; j < itemCount; j++) {
+					specs.add(new Order.ItemSpec(
+							UUID.randomUUID(),
+							j + 1,
+							BigDecimal.valueOf(10 + i).add(new BigDecimal("0.25"))
+					));
+				}
+				Order candidate = Order.create(CUSTOMER_ID, "EUR", specs, FIXED_CLOCK);
+				String candidateHash = hasher.hash(candidate);
+
+				futures.add(executor.submit(() -> {
+					ready.countDown();
+					try {
+						startGate.await();
+						orderRepository.insert(candidate, sharedKey, candidateHash);
+						winners.add(candidate);
+					}
+					catch (DuplicateIdempotencyKeyException ex) {
+						duplicateCount.incrementAndGet();
+					}
+					catch (Throwable ex) {
+						unexpectedErrors.add(ex);
+					}
+				}));
+			}
+
+			assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+			startGate.countDown();
+
+			for (Future<?> future : futures) {
+				future.get(30, TimeUnit.SECONDS);
+			}
+		}
+
+		assertThat(unexpectedErrors).isEmpty();
+		assertThat(winners).hasSize(1);
+		assertThat(duplicateCount.get()).isEqualTo(threadCount - 1);
+
+		Order winner = winners.getFirst();
+		Integer persistedOrderCount = jdbcClient.sql("SELECT COUNT(*) FROM orders").query(Integer.class).single();
+		Integer persistedItemCount = jdbcClient.sql("SELECT COUNT(*) FROM order_items").query(Integer.class).single();
+		List<UUID> persistedProductIds = jdbcClient.sql(
+						"SELECT product_id FROM order_items WHERE order_id = ? ORDER BY line_number")
+				.param(winner.id())
+				.query(UUID.class)
+				.list();
+
+		assertThat(persistedOrderCount).isEqualTo(1);
+		assertThat(persistedItemCount).isEqualTo(winner.items().size());
+		assertThat(persistedProductIds).containsExactlyElementsOf(
+				winner.items().stream().map(OrderItem::productId).toList()
+		);
+		assertThat(orderRepository.findByIdempotencyKey(sharedKey))
+				.contains(new StoredOrder(winner, hasher.hash(winner)));
 	}
 
 }
