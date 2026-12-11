@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
@@ -216,6 +217,24 @@ class CreateOrderServiceTest {
 				.satisfies(ex -> assertThat(((OrderValidationException) ex).getViolations())
 						.extracting(ValidationViolation::field)
 						.containsExactly("Idempotency-Key"));
+
+		assertThat(repository.interactionCount()).isZero();
+	}
+
+	@Test
+	void rejectsNullItemElementBeforeTouchingRepository() {
+		CreateOrderCommand nullItemCommand = new CreateOrderCommand(
+				"idem-null-item",
+				CUSTOMER_ID,
+				"EUR",
+				Collections.singletonList(null)
+		);
+
+		assertThatThrownBy(() -> service.create(nullItemCommand))
+				.isInstanceOf(OrderValidationException.class)
+				.satisfies(ex -> assertThat(((OrderValidationException) ex).getViolations())
+						.extracting(ValidationViolation::field)
+						.containsExactly("items[0]"));
 
 		assertThat(repository.interactionCount()).isZero();
 	}

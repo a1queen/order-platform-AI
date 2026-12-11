@@ -11,7 +11,7 @@ Run commands from the target service directory (`services/<service-name>`):
 - Fast unit tests, no Docker required (Windows PowerShell): `.\mvnw.cmd test -q`
 - Full verification incl. `*IT` integration tests with Testcontainers (Windows PowerShell): `.\mvnw.cmd verify`
 - Linux / CI verification: `./mvnw verify`
-- Naming: unit tests end with `Test`/`Tests` (surefire); integration tests requiring Docker end with `IT` (failsafe).
+- Naming & tags: unit tests end with `Test`/`Tests` (surefire); integration tests requiring Docker end with `IT` (failsafe) and MUST be annotated with `@Tag("integration")`.
 
 ## Working Guidelines
 - Always start with a short implementation plan (files to change, database schema, contracts, edge cases, test cases) and wait for approval before editing code.

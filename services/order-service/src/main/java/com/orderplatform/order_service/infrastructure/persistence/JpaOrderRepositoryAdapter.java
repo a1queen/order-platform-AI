@@ -14,6 +14,7 @@ import com.orderplatform.order_service.domain.OrderItem;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Repository
@@ -43,7 +44,7 @@ class JpaOrderRepositoryAdapter implements OrderRepository {
 	}
 
 	@Override
-	@Transactional
+	@Transactional(propagation = Propagation.REQUIRES_NEW)
 	public void insert(Order order, String idempotencyKey, String requestHash) {
 		Objects.requireNonNull(order, "order must not be null");
 		Objects.requireNonNull(idempotencyKey, "idempotencyKey must not be null");
