@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.UUID;
 
 import com.orderplatform.order_service.application.port.StoredOrder;
+import com.orderplatform.order_service.domain.Order;
 import com.orderplatform.order_service.domain.OrderStatus;
 import com.orderplatform.order_service.domain.OrderValidationException;
 import com.orderplatform.order_service.domain.ValidationViolation;
@@ -20,6 +21,7 @@ class CreateOrderServiceTest {
 
 	private static final UUID CUSTOMER_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
 	private static final UUID PRODUCT_A = UUID.fromString("22222222-2222-2222-2222-222222222222");
+	private static final UUID PRODUCT_B = UUID.fromString("33333333-3333-3333-3333-333333333333");
 	private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-05-01T12:00:00Z"), ZoneOffset.UTC);
 
 	private final InMemoryOrderRepository repository = new InMemoryOrderRepository();
@@ -44,8 +46,141 @@ class CreateOrderServiceTest {
 		assertThat(order.status()).isEqualTo(OrderStatus.CREATED);
 		assertThat(order.totalAmount()).isEqualTo(new BigDecimal("25.0000"));
 		assertThat(repository.size()).isEqualTo(1);
+		assertThat(repository.insertCount()).isEqualTo(1);
 		assertThat(repository.findByIdempotencyKey("idem-key-1"))
 				.contains(new StoredOrder(order, hasher.hash(order)));
+	}
+
+	@Test
+	void replaysExistingOrderWithoutSecondInsertWhenCanonicalPayloadMatches() {
+		CreateOrderCommand first = new CreateOrderCommand(
+				"idem-replay",
+				CUSTOMER_ID,
+				"EUR",
+				List.of(
+						new CreateOrderCommand.Item(PRODUCT_B, 3, new BigDecimal("10.50")),
+						new CreateOrderCommand.Item(PRODUCT_A, 2, new BigDecimal("10.00"))
+				)
+		);
+		CreateOrderCommand reorderedAndRescaled = new CreateOrderCommand(
+				"idem-replay",
+				CUSTOMER_ID,
+				"EUR",
+				List.of(
+						new CreateOrderCommand.Item(PRODUCT_A, 2, new BigDecimal("10.0")),
+						new CreateOrderCommand.Item(PRODUCT_B, 3, new BigDecimal("10.5000"))
+				)
+		);
+
+		CreateOrderResult created = service.create(first);
+		CreateOrderResult replayed = service.create(reorderedAndRescaled);
+
+		assertThat(created).isInstanceOf(CreateOrderResult.Created.class);
+		assertThat(replayed).isInstanceOf(CreateOrderResult.Replayed.class);
+		assertThat(replayed.order()).isEqualTo(created.order());
+		assertThat(repository.size()).isEqualTo(1);
+		assertThat(repository.insertCount()).isEqualTo(1);
+	}
+
+	@Test
+	void throwsIdempotencyKeyConflictWhenSameKeyIsReusedWithDifferentPayload() {
+		CreateOrderCommand first = new CreateOrderCommand(
+				"idem-conflict",
+				CUSTOMER_ID,
+				"EUR",
+				List.of(new CreateOrderCommand.Item(PRODUCT_A, 2, new BigDecimal("10.00")))
+		);
+		CreateOrderCommand differentQuantity = new CreateOrderCommand(
+				"idem-conflict",
+				CUSTOMER_ID,
+				"EUR",
+				List.of(new CreateOrderCommand.Item(PRODUCT_A, 3, new BigDecimal("10.00")))
+		);
+
+		CreateOrderResult created = service.create(first);
+
+		assertThatThrownBy(() -> service.create(differentQuantity))
+				.isInstanceOf(IdempotencyKeyConflictException.class)
+				.satisfies(ex -> assertThat(((IdempotencyKeyConflictException) ex).getIdempotencyKey())
+						.isEqualTo("idem-conflict"));
+
+		assertThat(repository.size()).isEqualTo(1);
+		assertThat(repository.insertCount()).isEqualTo(1);
+		assertThat(repository.findById(created.order().id())).contains(created.order());
+	}
+
+	@Test
+	void resolvesLostRaceToReplayedWhenConcurrentWinnerSavedSameCanonicalPayload() {
+		Order winningOrder = Order.create(
+				CUSTOMER_ID,
+				"EUR",
+				List.of(new Order.ItemSpec(PRODUCT_A, 2, new BigDecimal("10.00"))),
+				Clock.fixed(Instant.parse("2026-05-01T11:59:59Z"), ZoneOffset.UTC)
+		);
+		repository.onNextInsert((key, repo) -> repo.putDirectly(winningOrder, key, hasher.hash(winningOrder)));
+
+		CreateOrderCommand losingCommandWithSamePayload = new CreateOrderCommand(
+				"idem-race-same",
+				CUSTOMER_ID,
+				"EUR",
+				List.of(new CreateOrderCommand.Item(PRODUCT_A, 2, new BigDecimal("10.0")))
+		);
+
+		CreateOrderResult result = service.create(losingCommandWithSamePayload);
+
+		assertThat(result).isInstanceOf(CreateOrderResult.Replayed.class);
+		assertThat(result.order()).isEqualTo(winningOrder);
+		assertThat(repository.size()).isEqualTo(1);
+	}
+
+	@Test
+	void resolvesLostRaceToConflictWhenConcurrentWinnerSavedDifferentPayload() {
+		Order winningOrder = Order.create(
+				CUSTOMER_ID,
+				"EUR",
+				List.of(new Order.ItemSpec(PRODUCT_A, 2, new BigDecimal("10.00"))),
+				FIXED_CLOCK
+		);
+		repository.onNextInsert((key, repo) -> repo.putDirectly(winningOrder, key, hasher.hash(winningOrder)));
+
+		CreateOrderCommand losingCommandWithDifferentPayload = new CreateOrderCommand(
+				"idem-race-diff",
+				CUSTOMER_ID,
+				"EUR",
+				List.of(new CreateOrderCommand.Item(PRODUCT_A, 5, new BigDecimal("10.00")))
+		);
+
+		assertThatThrownBy(() -> service.create(losingCommandWithDifferentPayload))
+				.isInstanceOf(IdempotencyKeyConflictException.class)
+				.satisfies(ex -> assertThat(((IdempotencyKeyConflictException) ex).getIdempotencyKey())
+						.isEqualTo("idem-race-diff"));
+
+		assertThat(repository.size()).isEqualTo(1);
+		assertThat(repository.findById(winningOrder.id())).contains(winningOrder);
+	}
+
+	@Test
+	void validatesBeforeIdempotencyLookupEvenWhenKeyAlreadyExists() {
+		CreateOrderCommand valid = new CreateOrderCommand(
+				"idem-validate-first",
+				CUSTOMER_ID,
+				"EUR",
+				List.of(new CreateOrderCommand.Item(PRODUCT_A, 1, new BigDecimal("10.00")))
+		);
+		service.create(valid);
+		int interactionsAfterFirstCreate = repository.interactionCount();
+
+		CreateOrderCommand invalidWithExistingKey = new CreateOrderCommand(
+				"idem-validate-first",
+				CUSTOMER_ID,
+				"EUR",
+				List.of(new CreateOrderCommand.Item(PRODUCT_A, 0, new BigDecimal("10.00")))
+		);
+
+		assertThatThrownBy(() -> service.create(invalidWithExistingKey))
+				.isInstanceOf(OrderValidationException.class);
+
+		assertThat(repository.interactionCount()).isEqualTo(interactionsAfterFirstCreate);
 	}
 
 	@Test

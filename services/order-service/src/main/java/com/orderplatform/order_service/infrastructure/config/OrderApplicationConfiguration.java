@@ -3,6 +3,7 @@ package com.orderplatform.order_service.infrastructure.config;
 import java.time.Clock;
 
 import com.orderplatform.order_service.application.CreateOrderService;
+import com.orderplatform.order_service.application.GetOrderService;
 import com.orderplatform.order_service.application.OrderRequestHasher;
 import com.orderplatform.order_service.application.port.OrderRepository;
 import org.springframework.context.annotation.Bean;
@@ -28,6 +29,11 @@ class OrderApplicationConfiguration {
 			Clock clock
 	) {
 		return new CreateOrderService(orderRepository, orderRequestHasher, clock);
+	}
+
+	@Bean
+	GetOrderService getOrderService(OrderRepository orderRepository) {
+		return new GetOrderService(orderRepository);
 	}
 
 }

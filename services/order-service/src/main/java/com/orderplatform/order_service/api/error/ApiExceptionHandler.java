@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
+import com.orderplatform.order_service.application.IdempotencyKeyConflictException;
+import com.orderplatform.order_service.application.OrderNotFoundException;
 import com.orderplatform.order_service.domain.OrderValidationException;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -55,6 +57,31 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 				.sorted(VIOLATION_ORDER)
 				.toList();
 		return validationProblemResponse(ex, errors, request);
+	}
+
+	@ExceptionHandler(IdempotencyKeyConflictException.class)
+	public ResponseEntity<Object> handleIdempotencyKeyConflict(
+			IdempotencyKeyConflictException ex,
+			WebRequest request
+	) {
+		ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+				HttpStatus.CONFLICT,
+				"The Idempotency-Key has already been used with a different request payload."
+		);
+		problem.setType(ProblemTypes.IDEMPOTENCY_KEY_CONFLICT);
+		problem.setTitle("Idempotency key conflict");
+		return handleExceptionInternal(ex, problem, new HttpHeaders(), HttpStatus.CONFLICT, request);
+	}
+
+	@ExceptionHandler(OrderNotFoundException.class)
+	public ResponseEntity<Object> handleOrderNotFound(OrderNotFoundException ex, WebRequest request) {
+		ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+				HttpStatus.NOT_FOUND,
+				"Order with id '" + ex.getOrderId() + "' was not found."
+		);
+		problem.setType(ProblemTypes.ORDER_NOT_FOUND);
+		problem.setTitle("Order not found");
+		return handleExceptionInternal(ex, problem, new HttpHeaders(), HttpStatus.NOT_FOUND, request);
 	}
 
 	@Override

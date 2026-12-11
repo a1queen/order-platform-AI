@@ -53,9 +53,10 @@ Connection settings can be overridden with environment variables
 
 Run from `services/<service-name>`:
 
-| Command                  | Scope                                                     |
-|--------------------------|-----------------------------------------------------------|
-| `.\mvnw.cmd test`        | Unit tests (`*Test`, `*Tests`) – no Docker required       |
-| `.\mvnw.cmd verify`      | Unit + integration tests (`*IT`) using Testcontainers     |
+| Command                             | Scope                                                     |
+|-------------------------------------|-----------------------------------------------------------|
+| `.\mvnw.cmd test`                   | Unit tests (`*Test`, `*Tests`) – no Docker required       |
+| `.\mvnw.cmd verify -DskipUnitTests` | Integration tests only (`*IT`) using Testcontainers       |
+| `.\mvnw.cmd verify`                 | Unit + integration tests (`*IT`) using Testcontainers     |
 
 CI runs `./mvnw verify` for every service on each push and pull request to `main`.

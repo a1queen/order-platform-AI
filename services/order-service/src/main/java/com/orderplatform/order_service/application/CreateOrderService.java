@@ -4,8 +4,11 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
+import com.orderplatform.order_service.application.port.DuplicateIdempotencyKeyException;
 import com.orderplatform.order_service.application.port.OrderRepository;
+import com.orderplatform.order_service.application.port.StoredOrder;
 import com.orderplatform.order_service.domain.Order;
 import com.orderplatform.order_service.domain.OrderValidationException;
 import com.orderplatform.order_service.domain.ValidationViolation;
@@ -13,6 +16,8 @@ import com.orderplatform.order_service.domain.ValidationViolation;
 public class CreateOrderService {
 
 	public static final int MAX_IDEMPOTENCY_KEY_LENGTH = 128;
+
+	private static final int MAX_INSERT_ATTEMPTS = 2;
 
 	private final OrderRepository orderRepository;
 	private final OrderRequestHasher requestHasher;
@@ -33,9 +38,41 @@ public class CreateOrderService {
 
 		Order order = validateAndCreateOrder(command);
 		String requestHash = requestHasher.hash(order);
+		String idempotencyKey = command.idempotencyKey();
 
-		orderRepository.insert(order, command.idempotencyKey(), requestHash);
-		return new CreateOrderResult.Created(order);
+		for (int attempt = 1; attempt <= MAX_INSERT_ATTEMPTS; attempt++) {
+			Optional<StoredOrder> existing = orderRepository.findByIdempotencyKey(idempotencyKey);
+			if (existing.isPresent()) {
+				return resolveExisting(idempotencyKey, requestHash, existing.get());
+			}
+
+			try {
+				orderRepository.insert(order, idempotencyKey, requestHash);
+				return new CreateOrderResult.Created(order);
+			}
+			catch (DuplicateIdempotencyKeyException ex) {
+				Optional<StoredOrder> winner = orderRepository.findByIdempotencyKey(idempotencyKey);
+				if (winner.isPresent()) {
+					return resolveExisting(idempotencyKey, requestHash, winner.get());
+				}
+			}
+		}
+
+		throw new IllegalStateException(
+				"Failed to resolve order after duplicate idempotency key collision for key length "
+						+ idempotencyKey.length()
+		);
+	}
+
+	private static CreateOrderResult resolveExisting(
+			String idempotencyKey,
+			String requestHash,
+			StoredOrder existing
+	) {
+		if (existing.requestHash().equals(requestHash)) {
+			return new CreateOrderResult.Replayed(existing.order());
+		}
+		throw new IdempotencyKeyConflictException(idempotencyKey);
 	}
 
 	private Order validateAndCreateOrder(CreateOrderCommand command) {
