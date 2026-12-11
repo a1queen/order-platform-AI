@@ -7,6 +7,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 
+import com.orderplatform.order_service.application.event.OrderCreatedEvent;
 import com.orderplatform.order_service.domain.Order;
 import org.junit.jupiter.api.Test;
 
@@ -30,7 +31,7 @@ class GetOrderServiceTest {
 				List.of(new Order.ItemSpec(PRODUCT_A, 2, new BigDecimal("19.99"))),
 				FIXED_CLOCK
 		);
-		repository.insert(stored, "idem-get-1", "hash-1");
+		repository.insert(stored, "idem-get-1", "hash-1", OrderCreatedEvent.from(UUID.randomUUID(), stored));
 
 		Order found = service.getById(stored.id());
 

@@ -10,6 +10,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import com.orderplatform.order_service.infrastructure.outbox.OutboxEventJsonSerializerTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -73,7 +74,8 @@ class CreateOrderIT extends AbstractOrderApiIT {
 
 		String createdAtText = json.get("createdAt").asString();
 		assertThat(createdAtText).endsWith("Z");
-		assertThat(Instant.parse(createdAtText)).isBeforeOrEqualTo(Instant.now());
+		Instant createdAt = Instant.parse(createdAtText);
+		assertThat(createdAt).isBeforeOrEqualTo(Instant.now());
 
 		JsonNode items = json.get("items");
 		assertThat(items.isArray()).isTrue();
@@ -89,6 +91,7 @@ class CreateOrderIT extends AbstractOrderApiIT {
 
 		assertThat(countOrders()).isEqualTo(1);
 		assertThat(countOrderItems()).isEqualTo(2);
+		assertThat(countOutboxEvents()).isEqualTo(1);
 
 		Map<String, Object> orderRow = jdbcClient.sql(
 						"SELECT status, total_amount, idempotency_key, request_hash FROM orders WHERE id = ?")
@@ -99,6 +102,42 @@ class CreateOrderIT extends AbstractOrderApiIT {
 		assertThat((BigDecimal) orderRow.get("total_amount")).isEqualTo(new BigDecimal("21.4999"));
 		assertThat(orderRow.get("idempotency_key")).isEqualTo("idem-happy-1");
 		assertThat((String) orderRow.get("request_hash")).matches("^[0-9a-f]{64}$");
+
+		Map<String, Object> outboxRow = jdbcClient.sql("""
+				SELECT id, aggregate_type, aggregate_id, event_type, schema_version,
+				       status, retry_count, published_at, last_error, payload::text AS payload_json
+				FROM outbox_events
+				WHERE aggregate_id = ?
+				""")
+				.param(orderId)
+				.query()
+				.singleRow();
+
+		UUID eventId = (UUID) outboxRow.get("id");
+		assertThat(outboxRow.get("aggregate_type")).isEqualTo("Order");
+		assertThat(outboxRow.get("aggregate_id")).isEqualTo(orderId);
+		assertThat(outboxRow.get("event_type")).isEqualTo("order.created");
+		assertThat(outboxRow.get("schema_version")).isEqualTo(1);
+		assertThat(outboxRow.get("status")).isEqualTo("PENDING");
+		assertThat(outboxRow.get("retry_count")).isEqualTo(0);
+		assertThat(outboxRow.get("published_at")).isNull();
+		assertThat(outboxRow.get("last_error")).isNull();
+
+		String payloadJson = (String) outboxRow.get("payload_json");
+		OutboxEventJsonSerializerTest.assertConformsToOrderCreatedV1Schema(payloadJson);
+
+		JsonNode outboxEnvelope = jsonMapper.readTree(payloadJson);
+		assertThat(outboxEnvelope.get("eventId").asString()).isEqualTo(eventId.toString());
+		assertThat(outboxEnvelope.get("eventType").asString()).isEqualTo("order.created");
+		assertThat(outboxEnvelope.get("schemaVersion").asInt()).isEqualTo(1);
+		assertThat(outboxEnvelope.get("aggregateId").asString()).isEqualTo(orderId.toString());
+		assertThat(Instant.parse(outboxEnvelope.get("occurredAt").asString())).isEqualTo(createdAt);
+		assertThat(outboxEnvelope.get("payload").get("orderId").asString()).isEqualTo(orderId.toString());
+		assertThat(outboxEnvelope.get("payload").get("customerId").asString()).isEqualTo(CUSTOMER_ID);
+		assertThat(outboxEnvelope.get("payload").get("currency").asString()).isEqualTo("EUR");
+		assertThat(outboxEnvelope.get("payload").get("totalAmount").asString()).isEqualTo("21.4999");
+		assertThat(outboxEnvelope.get("payload").get("status").asString()).isEqualTo("CREATED");
+		assertThat(outboxEnvelope.get("payload").get("items")).isEqualTo(items);
 	}
 
 	@Test
@@ -119,6 +158,7 @@ class CreateOrderIT extends AbstractOrderApiIT {
 
 		assertThat(countOrders()).isEqualTo(1);
 		assertThat(countOrderItems()).isEqualTo(100);
+		assertThat(countOutboxEvents()).isEqualTo(1);
 	}
 
 	@Test
@@ -131,6 +171,7 @@ class CreateOrderIT extends AbstractOrderApiIT {
 				"Idempotency-Key"
 		);
 		assertThat(countOrders()).isZero();
+		assertThat(countOutboxEvents()).isZero();
 	}
 
 	@ParameterizedTest
@@ -145,6 +186,7 @@ class CreateOrderIT extends AbstractOrderApiIT {
 				"Idempotency-Key"
 		);
 		assertThat(countOrders()).isZero();
+		assertThat(countOutboxEvents()).isZero();
 	}
 
 	@Test
@@ -158,6 +200,7 @@ class CreateOrderIT extends AbstractOrderApiIT {
 				"Idempotency-Key"
 		);
 		assertThat(countOrders()).isZero();
+		assertThat(countOutboxEvents()).isZero();
 	}
 
 	@ParameterizedTest(name = "{0}")
@@ -173,6 +216,7 @@ class CreateOrderIT extends AbstractOrderApiIT {
 		);
 		assertThat(countOrders()).isZero();
 		assertThat(countOrderItems()).isZero();
+		assertThat(countOutboxEvents()).isZero();
 	}
 
 	static Stream<Arguments> invalidBodyPayloads() {
@@ -368,6 +412,7 @@ class CreateOrderIT extends AbstractOrderApiIT {
 				));
 
 		assertThat(countOrders()).isZero();
+		assertThat(countOutboxEvents()).isZero();
 	}
 
 	@Test
@@ -387,6 +432,7 @@ class CreateOrderIT extends AbstractOrderApiIT {
 				.jsonPath("$.instance").isEqualTo(ORDERS_PATH);
 
 		assertThat(countOrders()).isZero();
+		assertThat(countOutboxEvents()).isZero();
 	}
 
 	@Test
@@ -422,6 +468,7 @@ class CreateOrderIT extends AbstractOrderApiIT {
 		);
 
 		assertThat(countOrders()).isEqualTo(1);
+		assertThat(countOutboxEvents()).isEqualTo(1);
 	}
 
 	private void assertValidationProblem(RestTestClient.RequestHeadersSpec<?> requestSpec, String expectedField) {
@@ -462,7 +509,7 @@ class CreateOrderIT extends AbstractOrderApiIT {
 
 	private static String buildRequestWithItemCount(int count) {
 		String items = IntStream.range(0, count)
-				.mapToObj(i -> """
+				.mapToObj(_ -> """
 						{ "productId": "%s", "quantity": 1, "unitPrice": "1.00" }
 						""".formatted(UUID.randomUUID()))
 				.collect(Collectors.joining(","));

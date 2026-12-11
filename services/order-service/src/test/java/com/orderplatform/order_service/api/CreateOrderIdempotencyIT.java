@@ -65,6 +65,7 @@ class CreateOrderIdempotencyIT extends AbstractOrderApiIT {
 		assertThat(replayJson).isEqualTo(firstJson);
 		assertThat(countOrders()).isEqualTo(1);
 		assertThat(countOrderItems()).isEqualTo(2);
+		assertThat(countOutboxEvents()).isEqualTo(1);
 	}
 
 	@Test
@@ -119,6 +120,7 @@ class CreateOrderIdempotencyIT extends AbstractOrderApiIT {
 		assertThat(replayJson).isEqualTo(firstJson);
 		assertThat(countOrders()).isEqualTo(1);
 		assertThat(countOrderItems()).isEqualTo(2);
+		assertThat(countOutboxEvents()).isEqualTo(1);
 	}
 
 	@Test
@@ -184,6 +186,7 @@ class CreateOrderIdempotencyIT extends AbstractOrderApiIT {
 
 		assertThat(countOrders()).isEqualTo(1);
 		assertThat(countOrderItems()).isEqualTo(1);
+		assertThat(countOutboxEvents()).isEqualTo(1);
 
 		BigDecimal storedTotal = jdbcClient.sql("SELECT total_amount FROM orders WHERE id = ?")
 				.param(createdOrderId)
@@ -193,8 +196,12 @@ class CreateOrderIdempotencyIT extends AbstractOrderApiIT {
 				.param(createdOrderId)
 				.query(Integer.class)
 				.single();
+		UUID outboxAggregateId = jdbcClient.sql("SELECT aggregate_id FROM outbox_events")
+				.query(UUID.class)
+				.single();
 		assertThat(storedTotal).isEqualTo(new BigDecimal("20.0000"));
 		assertThat(storedQuantity).isEqualTo(2);
+		assertThat(outboxAggregateId).isEqualTo(createdOrderId);
 	}
 
 }
