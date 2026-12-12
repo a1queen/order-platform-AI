@@ -106,6 +106,19 @@ class OutboxRetryPolicyTest {
 	}
 
 	@Test
+	void preservesOutboxPublishExceptionMessageWhenUnwrappedCauseHasNullMessage() {
+		OutboxPublishException wrapped = new OutboxPublishException(
+				"Timed out after 5000 ms waiting for Kafka acknowledgment",
+				new TimeoutException()
+		);
+
+		String formatted = OutboxRetryPolicy.formatError(wrapped);
+
+		assertThat(formatted)
+				.isEqualTo("java.util.concurrent.TimeoutException: Timed out after 5000 ms waiting for Kafka acknowledgment");
+	}
+
+	@Test
 	void formatsExceptionWithoutMessageAndTruncatesAt1024Characters() {
 		assertThat(OutboxRetryPolicy.formatError(new RuntimeException()))
 				.isEqualTo("java.lang.RuntimeException");
@@ -132,6 +145,9 @@ class OutboxRetryPolicyTest {
 				.isInstanceOf(IllegalArgumentException.class);
 		assertThatThrownBy(() -> new OutboxRetryPolicy(3, Duration.ZERO, 2.0, Duration.ofSeconds(10)))
 				.isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> new OutboxRetryPolicy(3, Duration.ofNanos(500_000), 2.0, Duration.ofSeconds(10)))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("at least 1 ms");
 		assertThatThrownBy(() -> new OutboxRetryPolicy(3, Duration.ofSeconds(5), 0.5, Duration.ofSeconds(10)))
 				.isInstanceOf(IllegalArgumentException.class);
 		assertThatThrownBy(() -> new OutboxRetryPolicy(3, Duration.ofSeconds(10), 2.0, Duration.ofSeconds(5)))

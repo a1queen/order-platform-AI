@@ -11,6 +11,7 @@ public final class OutboxRetryPolicy {
 
 	public static final int MAX_ERROR_LENGTH = 1024;
 
+	private static final Duration MIN_DELAY = Duration.ofMillis(1);
 	private static final String TRUNCATION_SUFFIX = "...";
 
 	private final int maxRetries;
@@ -28,8 +29,8 @@ public final class OutboxRetryPolicy {
 			throw new IllegalArgumentException("maxRetries must be >= 0");
 		}
 		Objects.requireNonNull(baseDelay, "baseDelay must not be null");
-		if (baseDelay.isZero() || baseDelay.isNegative()) {
-			throw new IllegalArgumentException("baseDelay must be positive");
+		if (baseDelay.compareTo(MIN_DELAY) < 0) {
+			throw new IllegalArgumentException("baseDelay must be at least 1 ms");
 		}
 		if (!Double.isFinite(multiplier) || multiplier < 1.0) {
 			throw new IllegalArgumentException("multiplier must be finite and >= 1.0");
@@ -101,8 +102,10 @@ public final class OutboxRetryPolicy {
 		Throwable root = unwrap(error);
 
 		String className = root.getClass().getName();
-		String rawMessage = root.getMessage();
-		String singleLineMessage = sanitizeMessage(rawMessage);
+		String singleLineMessage = sanitizeMessage(root.getMessage());
+		if (singleLineMessage.isEmpty()) {
+			singleLineMessage = findOutboxPublishWrapperMessage(error, root);
+		}
 
 		String combined = singleLineMessage.isEmpty()
 				? className
@@ -124,6 +127,25 @@ public final class OutboxRetryPolicy {
 			current = current.getCause();
 		}
 		return current;
+	}
+
+	private static String findOutboxPublishWrapperMessage(Throwable error, Throwable root) {
+		String fallback = "";
+		Throwable current = error;
+		while (current != null && current != root) {
+			if (current instanceof OutboxPublishException) {
+				String sanitized = sanitizeMessage(current.getMessage());
+				if (!sanitized.isEmpty()) {
+					fallback = sanitized;
+				}
+			}
+			Throwable cause = current.getCause();
+			if (cause == current) {
+				break;
+			}
+			current = cause;
+		}
+		return fallback;
 	}
 
 	private static String sanitizeMessage(String rawMessage) {

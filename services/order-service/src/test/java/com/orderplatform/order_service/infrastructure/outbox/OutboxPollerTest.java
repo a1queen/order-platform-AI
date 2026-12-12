@@ -4,16 +4,21 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.errors.InterruptException;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -34,11 +39,13 @@ class OutboxPollerTest {
 	private static final OutboxProperties PROPERTIES = new OutboxProperties(
 			"order.events",
 			3,
+			1,
 			false,
 			Duration.ofSeconds(1),
 			10,
 			3,
 			Duration.ofSeconds(2),
+			Duration.ofSeconds(3),
 			new OutboxProperties.Backoff(Duration.ofSeconds(1), 2.0, Duration.ofSeconds(60))
 	);
 
@@ -168,6 +175,225 @@ class OutboxPollerTest {
 	}
 
 	@Test
+	void markPublishedDbExceptionDoesNotTriggerRetryOrFailedAndContinuesRemainingBatch() {
+		FakeOutboxStore store = new FakeOutboxStore();
+		UUID aggregateA = UUID.fromString("aaaaaaaa-1111-0000-0000-000000000001");
+		UUID aggregateB = UUID.fromString("bbbbbbbb-1111-0000-0000-000000000002");
+		UUID eventA = UUID.fromString("00000000-1111-0000-0000-0000000000a1");
+		UUID eventB = UUID.fromString("00000000-1111-0000-0000-0000000000b1");
+
+		// eventA is on its final retry: a misclassified catch would permanently transition it to FAILED.
+		store.enqueue(new ClaimedOutboxEvent(eventA, "Order", aggregateA, "order.created", 1, "{}", 3, FIXED_NOW, FIXED_NOW));
+		store.enqueue(new ClaimedOutboxEvent(eventB, "Order", aggregateB, "order.created", 1, "{}", 0, FIXED_NOW, FIXED_NOW));
+		store.throwOnMarkPublished.add(eventA);
+
+		List<UUID> sentIds = new ArrayList<>();
+		OutboxPoller poller = new OutboxPoller(
+				store,
+				message -> sentIds.add(message.eventId()),
+				OutboxRetryPolicy.from(PROPERTIES),
+				PROPERTIES,
+				FIXED_CLOCK
+		);
+
+		OutboxPoller.PollResult result = poller.pollOnce();
+
+		assertThat(result).isEqualTo(new OutboxPoller.PollResult(2, 1, 0, 0, 0));
+		assertThat(sentIds).containsExactly(eventA, eventB);
+		assertThat(store.retriesById).isEmpty();
+		assertThat(store.failedById).isEmpty();
+		assertThat(store.publishedAtById).containsOnlyKeys(eventB);
+	}
+
+	@Test
+	void threadInterruptionBreaksOutOfBatchImmediatelyWithoutBurningRetries() {
+		FakeOutboxStore store = new FakeOutboxStore();
+		UUID aggregateA = UUID.fromString("aaaaaaaa-2222-0000-0000-000000000001");
+		UUID aggregateB = UUID.fromString("bbbbbbbb-2222-0000-0000-000000000002");
+		UUID eventA = UUID.fromString("00000000-2222-0000-0000-0000000000a1");
+		UUID eventB = UUID.fromString("00000000-2222-0000-0000-0000000000b1");
+
+		store.enqueue(new ClaimedOutboxEvent(eventA, "Order", aggregateA, "order.created", 1, "{}", 3, FIXED_NOW, FIXED_NOW));
+		store.enqueue(new ClaimedOutboxEvent(eventB, "Order", aggregateB, "order.created", 1, "{}", 0, FIXED_NOW, FIXED_NOW));
+
+		List<UUID> attemptedIds = new ArrayList<>();
+		OutboxEventSender interruptingSender = message -> {
+			attemptedIds.add(message.eventId());
+			Thread.currentThread().interrupt();
+			throw new OutboxPublishException("Interrupted while waiting for Kafka broker acknowledgment", new InterruptedException("shutdown"));
+		};
+
+		OutboxPoller poller = new OutboxPoller(
+				store,
+				interruptingSender,
+				OutboxRetryPolicy.from(PROPERTIES),
+				PROPERTIES,
+				FIXED_CLOCK
+		);
+
+		try {
+			OutboxPoller.PollResult result = poller.pollOnce();
+
+			assertThat(result).isEqualTo(new OutboxPoller.PollResult(2, 0, 0, 0, 0));
+			assertThat(attemptedIds).containsExactly(eventA);
+			assertThat(store.retriesById).isEmpty();
+			assertThat(store.failedById).isEmpty();
+			assertThat(store.deferredById).isEmpty();
+			assertThat(Thread.currentThread().isInterrupted()).isTrue();
+		}
+		finally {
+			Thread.interrupted();
+		}
+	}
+
+	@Test
+	void kafkaInterruptExceptionCauseAbortsBatchWithoutBurningRetries() {
+		FakeOutboxStore store = new FakeOutboxStore();
+		UUID aggregateA = UUID.fromString("aaaaaaaa-2223-0000-0000-000000000001");
+		UUID aggregateB = UUID.fromString("bbbbbbbb-2223-0000-0000-000000000002");
+		UUID eventA = UUID.fromString("00000000-2223-0000-0000-0000000000a1");
+		UUID eventB = UUID.fromString("00000000-2223-0000-0000-0000000000b1");
+
+		store.enqueue(new ClaimedOutboxEvent(eventA, "Order", aggregateA, "order.created", 1, "{}", 0, FIXED_NOW, FIXED_NOW));
+		store.enqueue(new ClaimedOutboxEvent(eventB, "Order", aggregateB, "order.created", 1, "{}", 0, FIXED_NOW, FIXED_NOW));
+
+		List<UUID> attemptedIds = new ArrayList<>();
+		OutboxEventSender sender = message -> {
+			attemptedIds.add(message.eventId());
+			throw new OutboxPublishException("Interrupted during send", new InterruptException("Kafka producer interrupted"));
+		};
+
+		OutboxPoller poller = new OutboxPoller(
+				store,
+				sender,
+				OutboxRetryPolicy.from(PROPERTIES),
+				PROPERTIES,
+				FIXED_CLOCK
+		);
+
+		try {
+			OutboxPoller.PollResult result = poller.pollOnce();
+
+			assertThat(result).isEqualTo(new OutboxPoller.PollResult(2, 0, 0, 0, 0));
+			assertThat(attemptedIds).containsExactly(eventA);
+			assertThat(store.retriesById).isEmpty();
+			assertThat(store.failedById).isEmpty();
+			assertThat(Thread.currentThread().isInterrupted()).isTrue();
+		}
+		finally {
+			Thread.interrupted();
+		}
+	}
+
+	@Test
+	void fencedMarkRetryDoesNotBlockSiblingEventsForSameAggregate() {
+		FakeOutboxStore store = new FakeOutboxStore();
+		UUID aggregateA = UUID.fromString("aaaaaaaa-3333-0000-0000-000000000001");
+		UUID eventA1 = UUID.fromString("00000000-3333-0000-0000-0000000000a1");
+		UUID eventA2 = UUID.fromString("00000000-3333-0000-0000-0000000000a2");
+
+		store.enqueue(new ClaimedOutboxEvent(eventA1, "Order", aggregateA, "order.created", 1, "{}", 0, FIXED_NOW, FIXED_NOW));
+		store.enqueue(new ClaimedOutboxEvent(eventA2, "Order", aggregateA, "order.paid", 1, "{}", 0, FIXED_NOW, FIXED_NOW));
+		store.fencedMarkRetryIds.add(eventA1);
+
+		List<UUID> attemptedIds = new ArrayList<>();
+		OutboxEventSender sender = message -> {
+			attemptedIds.add(message.eventId());
+			if (message.eventId().equals(eventA1)) {
+				throw new IllegalStateException("Transient timeout");
+			}
+		};
+
+		OutboxPoller poller = new OutboxPoller(
+				store,
+				sender,
+				OutboxRetryPolicy.from(PROPERTIES),
+				PROPERTIES,
+				FIXED_CLOCK
+		);
+
+		OutboxPoller.PollResult result = poller.pollOnce();
+
+		assertThat(result).isEqualTo(new OutboxPoller.PollResult(2, 1, 0, 0, 0));
+		assertThat(attemptedIds).containsExactly(eventA1, eventA2);
+		assertThat(store.deferredById).isEmpty();
+		assertThat(store.publishedAtById).containsEntry(eventA2, FIXED_NOW);
+	}
+
+	@Test
+	void stopsProcessingBatchEarlyWhenApproachingLeaseExpiry() {
+		FakeOutboxStore store = new FakeOutboxStore();
+		UUID aggregateA = UUID.fromString("aaaaaaaa-4444-0000-0000-000000000001");
+		UUID aggregateB = UUID.fromString("bbbbbbbb-4444-0000-0000-000000000002");
+		UUID eventA = UUID.fromString("00000000-4444-0000-0000-0000000000a1");
+		UUID eventB = UUID.fromString("00000000-4444-0000-0000-0000000000b1");
+
+		store.enqueue(new ClaimedOutboxEvent(eventA, "Order", aggregateA, "order.created", 1, "{}", 0, FIXED_NOW, FIXED_NOW));
+		store.enqueue(new ClaimedOutboxEvent(eventB, "Order", aggregateB, "order.created", 1, "{}", 0, FIXED_NOW, FIXED_NOW));
+
+		MutableTestClock clock = new MutableTestClock(FIXED_NOW);
+		Instant leaseUntil = FIXED_NOW.plus(PROPERTIES.claimLease());
+
+		List<UUID> attemptedIds = new ArrayList<>();
+		OutboxEventSender slowSender = message -> {
+			attemptedIds.add(message.eventId());
+			// Advance clock so remaining lease drops below sendTimeout (and perEventSendBudget)
+			clock.setInstant(leaseUntil.minus(PROPERTIES.sendTimeout()).plusMillis(1));
+		};
+
+		OutboxPoller poller = new OutboxPoller(
+				store,
+				slowSender,
+				OutboxRetryPolicy.from(PROPERTIES),
+				PROPERTIES,
+				clock
+		);
+
+		OutboxPoller.PollResult result = poller.pollOnce();
+
+		assertThat(result).isEqualTo(new OutboxPoller.PollResult(2, 1, 0, 0, 0));
+		assertThat(attemptedIds).containsExactly(eventA);
+		assertThat(store.publishedAtById).containsOnlyKeys(eventA);
+		assertThat(store.retriesById).isEmpty();
+		assertThat(store.failedById).isEmpty();
+	}
+
+	@Test
+	void storeExceptionDuringMarkRetryDoesNotAbortRemainingClaimedEvents() {
+		FakeOutboxStore store = new FakeOutboxStore();
+		UUID aggregateA = UUID.fromString("aaaaaaaa-5555-0000-0000-000000000001");
+		UUID aggregateB = UUID.fromString("bbbbbbbb-5555-0000-0000-000000000002");
+		UUID eventA = UUID.fromString("00000000-5555-0000-0000-0000000000a1");
+		UUID eventB = UUID.fromString("00000000-5555-0000-0000-0000000000b1");
+
+		store.enqueue(new ClaimedOutboxEvent(eventA, "Order", aggregateA, "order.created", 1, "{}", 0, FIXED_NOW, FIXED_NOW));
+		store.enqueue(new ClaimedOutboxEvent(eventB, "Order", aggregateB, "order.created", 1, "{}", 0, FIXED_NOW, FIXED_NOW));
+		store.throwOnMarkRetry.add(eventA);
+
+		List<UUID> attemptedIds = new ArrayList<>();
+		OutboxEventSender sender = message -> {
+			attemptedIds.add(message.eventId());
+			if (message.eventId().equals(eventA)) {
+				throw new IllegalStateException("Kafka failure");
+			}
+		};
+
+		OutboxPoller poller = new OutboxPoller(
+				store,
+				sender,
+				OutboxRetryPolicy.from(PROPERTIES),
+				PROPERTIES,
+				FIXED_CLOCK
+		);
+
+		OutboxPoller.PollResult result = poller.pollOnce();
+
+		assertThat(result).isEqualTo(new OutboxPoller.PollResult(2, 1, 0, 0, 0));
+		assertThat(attemptedIds).containsExactly(eventA, eventB);
+		assertThat(store.publishedAtById).containsEntry(eventB, FIXED_NOW);
+	}
+
+	@Test
 	@SuppressWarnings("unchecked")
 	void kafkaSenderPopulatesKeyRawValueAndRequiredHeadersAndEnforcesSendTimeout() {
 		KafkaTemplate<String, String> kafkaTemplate = mock(KafkaTemplate.class);
@@ -206,6 +432,68 @@ class OutboxPollerTest {
 				.hasCauseInstanceOf(TimeoutException.class);
 	}
 
+	@Test
+	@SuppressWarnings("unchecked")
+	void kafkaSenderWrapsSynchronousRuntimeExceptionsAndRestoresInterruptFlagOnKafkaInterruptException() {
+		UUID eventId = UUID.fromString("12345678-1234-1234-1234-123456789abc");
+		UUID aggregateId = UUID.fromString("87654321-4321-4321-4321-cba987654321");
+		OutboxMessage message = new OutboxMessage(eventId, "order.events", aggregateId, "order.created", 1, "{}");
+
+		KafkaTemplate<String, String> failingTemplate = mock(KafkaTemplate.class);
+		org.apache.kafka.common.errors.TimeoutException kafkaTimeout =
+				new org.apache.kafka.common.errors.TimeoutException("Metadata fetch timed out");
+		when(failingTemplate.send(any(ProducerRecord.class))).thenThrow(kafkaTimeout);
+
+		KafkaOutboxEventSender failingSender = new KafkaOutboxEventSender(failingTemplate, Duration.ofMillis(200));
+		assertThatThrownBy(() -> failingSender.send(message))
+				.isInstanceOf(OutboxPublishException.class)
+				.hasCause(kafkaTimeout);
+
+		KafkaTemplate<String, String> interruptedTemplate = mock(KafkaTemplate.class);
+		InterruptException interruptException = new InterruptException("Producer interrupted");
+		when(interruptedTemplate.send(any(ProducerRecord.class))).thenThrow(interruptException);
+
+		KafkaOutboxEventSender interruptedSender = new KafkaOutboxEventSender(interruptedTemplate, Duration.ofMillis(200));
+		try {
+			assertThatThrownBy(() -> interruptedSender.send(message))
+					.isInstanceOf(OutboxPublishException.class)
+					.hasCause(interruptException);
+			assertThat(Thread.currentThread().isInterrupted()).isTrue();
+		}
+		finally {
+			Thread.interrupted();
+		}
+	}
+
+	private static final class MutableTestClock extends Clock {
+
+		private final AtomicReference<Instant> current;
+
+		private MutableTestClock(Instant initial) {
+			this.current = new AtomicReference<>(initial);
+		}
+
+		void setInstant(Instant instant) {
+			this.current.set(instant);
+		}
+
+		@Override
+		public ZoneId getZone() {
+			return ZoneOffset.UTC;
+		}
+
+		@Override
+		public Clock withZone(ZoneId zone) {
+			return this;
+		}
+
+		@Override
+		public Instant instant() {
+			return current.get();
+		}
+
+	}
+
 	private static final class FakeOutboxStore implements OutboxStore {
 
 		private final List<ClaimedOutboxEvent> queue = new ArrayList<>();
@@ -213,6 +501,9 @@ class OutboxPollerTest {
 		private final Map<UUID, RetryRecord> retriesById = new HashMap<>();
 		private final Map<UUID, FailedRecord> failedById = new HashMap<>();
 		private final Map<UUID, DeferRecord> deferredById = new HashMap<>();
+		private final Set<UUID> throwOnMarkPublished = new HashSet<>();
+		private final Set<UUID> throwOnMarkRetry = new HashSet<>();
+		private final Set<UUID> fencedMarkRetryIds = new HashSet<>();
 		private Instant lastLeaseUntil;
 
 		void enqueue(ClaimedOutboxEvent event) {
@@ -229,6 +520,9 @@ class OutboxPollerTest {
 
 		@Override
 		public boolean markPublished(UUID id, Instant publishedAt) {
+			if (throwOnMarkPublished.contains(id)) {
+				throw new IllegalStateException("Simulated DB failure on markPublished");
+			}
 			publishedAtById.put(id, publishedAt);
 			return true;
 		}
@@ -241,6 +535,12 @@ class OutboxPollerTest {
 				Instant nextAttemptAt,
 				String lastError
 		) {
+			if (throwOnMarkRetry.contains(id)) {
+				throw new IllegalStateException("Simulated DB failure on markRetry");
+			}
+			if (fencedMarkRetryIds.contains(id)) {
+				return false;
+			}
 			retriesById.put(id, new RetryRecord(claimedUntil, newRetryCount, nextAttemptAt, lastError));
 			return true;
 		}

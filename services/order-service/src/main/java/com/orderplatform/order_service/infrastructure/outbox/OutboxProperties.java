@@ -4,19 +4,23 @@ import java.time.Duration;
 import java.util.Objects;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
 
 @ConfigurationProperties(prefix = "order.outbox")
 public record OutboxProperties(
 		String topic,
 		int topicPartitions,
+		@DefaultValue("1") int topicReplicas,
 		boolean schedulingEnabled,
 		Duration pollInterval,
 		int batchSize,
 		int maxRetries,
 		Duration sendTimeout,
+		@DefaultValue("3s") Duration maxBlockTimeout,
 		Backoff backoff
 ) {
 
+	private static final Duration MIN_DURATION = Duration.ofMillis(1);
 	private static final Duration CLAIM_LEASE_MARGIN = Duration.ofSeconds(30);
 
 	public OutboxProperties {
@@ -27,29 +31,42 @@ public record OutboxProperties(
 		if (topicPartitions < 1) {
 			throw new IllegalArgumentException("topicPartitions must be at least 1");
 		}
-		Objects.requireNonNull(pollInterval, "pollInterval must not be null");
-		if (pollInterval.isZero() || pollInterval.isNegative()) {
-			throw new IllegalArgumentException("pollInterval must be positive");
+		if (topicReplicas < 1) {
+			throw new IllegalArgumentException("topicReplicas must be at least 1");
 		}
+		requireAtLeastOneMillis(pollInterval, "pollInterval");
 		if (batchSize < 1) {
 			throw new IllegalArgumentException("batchSize must be at least 1");
 		}
 		if (maxRetries < 0) {
 			throw new IllegalArgumentException("maxRetries must be >= 0");
 		}
-		Objects.requireNonNull(sendTimeout, "sendTimeout must not be null");
-		if (sendTimeout.isZero() || sendTimeout.isNegative()) {
-			throw new IllegalArgumentException("sendTimeout must be positive");
-		}
+		requireAtLeastOneMillis(sendTimeout, "sendTimeout");
+		requireAtLeastOneMillis(maxBlockTimeout, "maxBlockTimeout");
 		Objects.requireNonNull(backoff, "backoff must not be null");
 	}
 
 	/**
+	 * Worst-case per-event Kafka blocking budget combining synchronous producer blocking
+	 * ({@code max.block.ms}) and broker acknowledgment wait ({@code sendTimeout}).
+	 */
+	public Duration perEventSendBudget() {
+		return sendTimeout.plus(maxBlockTimeout);
+	}
+
+	/**
 	 * Lease duration applied to {@code next_attempt_at} during the short claim transaction.
-	 * Strictly exceeds the worst-case batch send window ({@code batchSize * sendTimeout}).
+	 * Strictly exceeds the worst-case batch send window ({@code batchSize * (sendTimeout + maxBlockTimeout)}).
 	 */
 	public Duration claimLease() {
-		return sendTimeout.multipliedBy(batchSize).plus(CLAIM_LEASE_MARGIN);
+		return perEventSendBudget().multipliedBy(batchSize).plus(CLAIM_LEASE_MARGIN);
+	}
+
+	private static void requireAtLeastOneMillis(Duration value, String fieldName) {
+		Objects.requireNonNull(value, fieldName + " must not be null");
+		if (value.compareTo(MIN_DURATION) < 0) {
+			throw new IllegalArgumentException(fieldName + " must be at least 1 ms");
+		}
 	}
 
 	public record Backoff(
@@ -59,10 +76,7 @@ public record OutboxProperties(
 	) {
 
 		public Backoff {
-			Objects.requireNonNull(initialDelay, "initialDelay must not be null");
-			if (initialDelay.isZero() || initialDelay.isNegative()) {
-				throw new IllegalArgumentException("initialDelay must be positive");
-			}
+			requireAtLeastOneMillis(initialDelay, "initialDelay");
 			if (!Double.isFinite(multiplier) || multiplier < 1.0) {
 				throw new IllegalArgumentException("multiplier must be finite and >= 1.0");
 			}
