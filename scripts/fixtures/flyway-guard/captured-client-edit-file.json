@@ -1,0 +1,16 @@
+{
+  "toolCall": {
+    "name": "client_edit_file",
+    "args": {
+      "code_content": "-- Sample SQL content\n",
+      "target_file": "{{REPO_ROOT}}\\services\\order-service\\src\\main\\resources\\db\\migration\\V1__init.sql"
+    }
+  },
+  "stepIdx": 29,
+  "conversationId": "00000000-0000-0000-0000-000000000001",
+  "workspacePaths": [
+    "{{REPO_ROOT}}"
+  ],
+  "transcriptPath": "C:\\Users\\developer\\.gemini\\antigravity-acp\\conversations\\00000000-0000-0000-0000-000000000001.db",
+  "artifactDirectoryPath": "C:\\Users\\developer\\.gemini\\artifacts"
+}
