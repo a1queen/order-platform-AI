@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.springframework.kafka.core.KafkaTemplate;
 
@@ -17,14 +18,16 @@ public class KafkaOutboxEventSender implements OutboxEventSender {
 	public static final String HEADER_EVENT_TYPE = "event-type";
 	public static final String HEADER_SCHEMA_VERSION = "schema-version";
 
+	private static final Duration MIN_SEND_TIMEOUT = Duration.ofMillis(1);
+
 	private final KafkaTemplate<String, String> kafkaTemplate;
 	private final Duration sendTimeout;
 
 	public KafkaOutboxEventSender(KafkaTemplate<String, String> kafkaTemplate, Duration sendTimeout) {
 		this.kafkaTemplate = Objects.requireNonNull(kafkaTemplate, "kafkaTemplate must not be null");
 		this.sendTimeout = Objects.requireNonNull(sendTimeout, "sendTimeout must not be null");
-		if (sendTimeout.isZero() || sendTimeout.isNegative()) {
-			throw new IllegalArgumentException("sendTimeout must be positive");
+		if (sendTimeout.compareTo(MIN_SEND_TIMEOUT) < 0) {
+			throw new IllegalArgumentException("sendTimeout must be at least 1 ms");
 		}
 	}
 
@@ -58,6 +61,10 @@ public class KafkaOutboxEventSender implements OutboxEventSender {
 			Thread.currentThread().interrupt();
 			throw new OutboxPublishException("Interrupted while waiting for Kafka broker acknowledgment", ex);
 		}
+		catch (InterruptException ex) {
+			Thread.currentThread().interrupt();
+			throw new OutboxPublishException("Interrupted while sending event " + message.eventId() + " to Kafka", ex);
+		}
 		catch (ExecutionException ex) {
 			Throwable cause = (ex.getCause() != null) ? ex.getCause() : ex;
 			throw new OutboxPublishException("Kafka broker rejected or failed to publish event " + message.eventId(), cause);
@@ -67,6 +74,12 @@ public class KafkaOutboxEventSender implements OutboxEventSender {
 					"Timed out after " + sendTimeout.toMillis() + " ms waiting for Kafka acknowledgment",
 					ex
 			);
+		}
+		catch (RuntimeException ex) {
+			if (ex instanceof OutboxPublishException publishException) {
+				throw publishException;
+			}
+			throw new OutboxPublishException("Failed to send event " + message.eventId() + " to Kafka", ex);
 		}
 	}
 

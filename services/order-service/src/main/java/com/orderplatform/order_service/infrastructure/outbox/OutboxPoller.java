@@ -1,6 +1,7 @@
 package com.orderplatform.order_service.infrastructure.outbox;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
@@ -9,6 +10,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
+import org.apache.kafka.common.errors.InterruptException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -52,13 +54,40 @@ public class OutboxPoller {
 		int deferred = 0;
 
 		for (ClaimedOutboxEvent event : claimed) {
+			if (Thread.currentThread().isInterrupted()) {
+				log.warn("Outbox poller thread is interrupted; aborting remaining batch before event {}", event.id());
+				break;
+			}
+
+			Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+			Duration remainingLease = Duration.between(now, leaseUntil);
+			if (remainingLease.compareTo(properties.perEventSendBudget()) < 0) {
+				log.warn(
+						"Stopping outbox batch early before event {} because remaining lease ({}) is below per-event send budget ({})",
+						event.id(),
+						remainingLease,
+						properties.perEventSendBudget()
+				);
+				break;
+			}
+
 			Instant blockedUntil = failedAggregateBlockedUntil.get(event.aggregateId());
 			if (blockedUntil != null) {
-				if (outboxStore.deferAfterAggregateFailure(event.id(), leaseUntil, blockedUntil)) {
-					deferred++;
+				try {
+					if (outboxStore.deferAfterAggregateFailure(event.id(), leaseUntil, blockedUntil)) {
+						deferred++;
+					}
+					else {
+						log.debug("Skipped deferring outbox event {} due to lease fencing", event.id());
+					}
 				}
-				else {
-					log.debug("Skipped deferring outbox event {} due to lease fencing", event.id());
+				catch (Exception storeEx) {
+					log.error(
+							"Failed to defer outbox event {} (aggregateId={}) after earlier aggregate failure; continuing batch",
+							event.id(),
+							event.aggregateId(),
+							storeEx
+					);
 				}
 				continue;
 			}
@@ -72,26 +101,63 @@ public class OutboxPoller {
 					event.payload()
 			);
 
+			Exception sendFailure = null;
 			try {
 				eventSender.send(message);
-				Instant publishedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
-				if (outboxStore.markPublished(event.id(), publishedAt)) {
-					published++;
-				}
-				else {
-					log.debug("Outbox event {} was already transitioned before markPublished", event.id());
-				}
 			}
 			catch (Exception ex) {
-				Instant failureNow = clock.instant().truncatedTo(ChronoUnit.MICROS);
-				OutboxRetryPolicy.FailureDecision decision = retryPolicy.evaluateFailure(
-						event.retryCount(),
-						ex,
-						failureNow
-				);
+				sendFailure = ex;
+			}
 
-				if (decision.exhausted()) {
-					failedAggregateBlockedUntil.put(event.aggregateId(), failureNow);
+			if (sendFailure == null) {
+				try {
+					Instant publishedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+					if (outboxStore.markPublished(event.id(), publishedAt)) {
+						published++;
+					}
+					else {
+						log.warn(
+								"Outbox event {} (type={}, aggregateId={}) was already transitioned before markPublished",
+								event.id(),
+								event.eventType(),
+								event.aggregateId()
+						);
+					}
+				}
+				catch (Exception storeEx) {
+					log.error(
+							"Outbox event {} (type={}, aggregateId={}) was already published to Kafka, but markPublished failed; "
+									+ "relying on lease expiry for at-least-once recovery",
+							event.id(),
+							event.eventType(),
+							event.aggregateId(),
+							storeEx
+					);
+				}
+				continue;
+			}
+
+			if (isInterrupted(sendFailure)) {
+				Thread.currentThread().interrupt();
+				log.warn(
+						"Outbox poller interrupted while publishing event {} (type={}, aggregateId={}); "
+								+ "aborting remaining batch without recording failure",
+						event.id(),
+						event.eventType(),
+						event.aggregateId()
+				);
+				break;
+			}
+
+			Instant failureNow = clock.instant().truncatedTo(ChronoUnit.MICROS);
+			OutboxRetryPolicy.FailureDecision decision = retryPolicy.evaluateFailure(
+					event.retryCount(),
+					sendFailure,
+					failureNow
+			);
+
+			if (decision.exhausted()) {
+				try {
 					if (outboxStore.markFailed(
 							event.id(),
 							leaseUntil,
@@ -99,6 +165,9 @@ public class OutboxPoller {
 							decision.lastError()
 					)) {
 						failed++;
+						// Terminal FAILED intentionally defers sibling events only to failureNow so they can be
+						// attempted on the next poll instead of causing permanent head-of-line blocking.
+						failedAggregateBlockedUntil.put(event.aggregateId(), failureNow);
 						log.error(
 								"Outbox event {} (type={}, aggregateId={}) exhausted retries ({}) and transitioned to FAILED: {}",
 								event.id(),
@@ -112,8 +181,17 @@ public class OutboxPoller {
 						log.debug("Skipped stale FAILED transition for outbox event {} due to lease fencing", event.id());
 					}
 				}
-				else {
-					failedAggregateBlockedUntil.put(event.aggregateId(), decision.nextAttemptAt());
+				catch (Exception storeEx) {
+					log.error(
+							"Failed to persist terminal FAILED state for outbox event {} (aggregateId={}); continuing batch",
+							event.id(),
+							event.aggregateId(),
+							storeEx
+					);
+				}
+			}
+			else {
+				try {
 					if (outboxStore.markRetry(
 							event.id(),
 							leaseUntil,
@@ -122,6 +200,7 @@ public class OutboxPoller {
 							decision.lastError()
 					)) {
 						retried++;
+						failedAggregateBlockedUntil.put(event.aggregateId(), decision.nextAttemptAt());
 						log.warn(
 								"Failed to publish outbox event {} (type={}, aggregateId={}), scheduled retry {} at {}: {}",
 								event.id(),
@@ -136,10 +215,36 @@ public class OutboxPoller {
 						log.debug("Skipped stale retry update for outbox event {} due to lease fencing", event.id());
 					}
 				}
+				catch (Exception storeEx) {
+					log.error(
+							"Failed to schedule retry for outbox event {} (aggregateId={}); continuing batch",
+							event.id(),
+							event.aggregateId(),
+							storeEx
+					);
+				}
 			}
 		}
 
 		return new PollResult(claimed.size(), published, retried, failed, deferred);
+	}
+
+	private static boolean isInterrupted(Throwable error) {
+		if (Thread.currentThread().isInterrupted()) {
+			return true;
+		}
+		Throwable current = error;
+		while (current != null) {
+			if (current instanceof InterruptedException || current instanceof InterruptException) {
+				return true;
+			}
+			Throwable cause = current.getCause();
+			if (cause == current) {
+				break;
+			}
+			current = cause;
+		}
+		return false;
 	}
 
 	public record PollResult(

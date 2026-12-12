@@ -5,7 +5,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -94,9 +93,10 @@ class OutboxConcurrentPollerIT {
 	}
 
 	@AfterEach
-	void tearDown() {
+	void tearDown() throws InterruptedException {
 		if (executor != null) {
 			executor.shutdownNow();
+			executor.awaitTermination(5, TimeUnit.SECONDS);
 		}
 	}
 
@@ -151,19 +151,23 @@ class OutboxConcurrentPollerIT {
 
 		// 3. Start Poller A asynchronously
 		Future<OutboxPoller.PollResult> futureA = executor.submit(pollerA::pollOnce);
+		OutboxPoller.PollResult resultB;
+		try {
+			// 4. Wait for Poller A to claim Batch 1 and pause mid-batch
+			boolean reachedPause = pollerAPaused.await(15, TimeUnit.SECONDS);
+			assertThat(reachedPause).as("Poller A must reach mid-batch pause").isTrue();
+			assertThat(pollerASendCount.get()).isEqualTo(3);
 
-		// 4. Wait for Poller A to claim Batch 1 and pause mid-batch
-		boolean reachedPause = pollerAPaused.await(15, TimeUnit.SECONDS);
-		assertThat(reachedPause).as("Poller A must reach mid-batch pause").isTrue();
-		assertThat(pollerASendCount.get()).isEqualTo(3);
+			// 5. Run Poller B to completion while Poller A is paused mid-batch
+			// Poller B skips Poller A's leased rows via lease fencing (next_attempt_at > now) and claims Batch 2
+			resultB = pollerB.pollOnce();
+			assertThat(resultB).isEqualTo(new OutboxPoller.PollResult(batchSize, batchSize, 0, 0, 0));
+		}
+		finally {
+			// 6. Always release Poller A so it cannot remain blocked if an earlier assertion fails
+			resumePollerA.countDown();
+		}
 
-		// 5. Run Poller B to completion while Poller A is paused mid-batch
-		// Poller B skips Poller A's leased rows (FOR UPDATE SKIP LOCKED) and claims Batch 2
-		OutboxPoller.PollResult resultB = pollerB.pollOnce();
-		assertThat(resultB).isEqualTo(new OutboxPoller.PollResult(batchSize, batchSize, 0, 0, 0));
-
-		// 6. Resume Poller A and await its completion
-		resumePollerA.countDown();
 		OutboxPoller.PollResult resultA = futureA.get(15, TimeUnit.SECONDS);
 		assertThat(resultA).isEqualTo(new OutboxPoller.PollResult(batchSize, batchSize, 0, 0, 0));
 

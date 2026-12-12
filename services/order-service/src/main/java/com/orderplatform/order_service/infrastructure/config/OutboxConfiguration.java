@@ -10,7 +10,6 @@ import com.orderplatform.order_service.infrastructure.outbox.OutboxProperties;
 import com.orderplatform.order_service.infrastructure.outbox.OutboxRetryPolicy;
 import com.orderplatform.order_service.infrastructure.outbox.OutboxStore;
 import org.apache.kafka.clients.admin.NewTopic;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -27,12 +26,11 @@ class OutboxConfiguration {
 	NewTopic orderEventsTopic(OutboxProperties properties) {
 		return TopicBuilder.name(properties.topic())
 				.partitions(properties.topicPartitions())
-				.replicas(1)
+				.replicas(properties.topicReplicas())
 				.build();
 	}
 
 	@Bean
-	@ConditionalOnMissingBean(OutboxEventSender.class)
 	OutboxEventSender kafkaOutboxEventSender(
 			KafkaTemplate<String, String> kafkaTemplate,
 			OutboxProperties properties
