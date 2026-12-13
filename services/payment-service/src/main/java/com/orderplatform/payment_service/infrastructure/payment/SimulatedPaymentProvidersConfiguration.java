@@ -7,14 +7,14 @@ import org.springframework.context.annotation.Configuration;
 
 /**
  * Registers deterministic simulated payment provider adapters ({@code BLIK} for {@code PLN},
- * {@code STRIPE_CARD} for {@code EUR}/{@code USD}) when {@code payment.providers.simulated.enabled}
- * is {@code true} (default).
+ * {@code STRIPE_CARD} for {@code EUR}/{@code USD}) only when {@code payment.providers.simulated.enabled}
+ * is explicitly set to {@code true} (fail-closed by default).
  */
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(
 		name = "payment.providers.simulated.enabled",
 		havingValue = "true",
-		matchIfMissing = true
+		matchIfMissing = false
 )
 public class SimulatedPaymentProvidersConfiguration {
 

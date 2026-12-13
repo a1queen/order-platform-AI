@@ -1,0 +1,16 @@
+{
+  "eventId": "10000000-0000-4000-8000-000000000004",
+  "eventType": "payment.failed",
+  "schemaVersion": 1,
+  "occurredAt": "2026-05-01T12:35:04.222333Z",
+  "aggregateId": "99999999-8888-7777-6666-555555555555",
+  "payload": {
+    "paymentId": "20000000-0000-4000-8000-000000000004",
+    "orderId": "99999999-8888-7777-6666-555555555555",
+    "amount": "50.0042",
+    "currency": "PLN",
+    "provider": "BLIK",
+    "failureReason": "BLIK code expired",
+    "status": "FAILED"
+  }
+}

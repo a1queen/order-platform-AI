@@ -1,0 +1,17 @@
+{
+  "eventId": "10000000-0000-4000-8000-000000000003",
+  "eventType": "payment.failed",
+  "schemaVersion": 1,
+  "occurredAt": "2026-05-01T12:35:03.111222Z",
+  "aggregateId": "99999999-8888-7777-6666-555555555555",
+  "payload": {
+    "paymentId": "20000000-0000-4000-8000-000000000003",
+    "orderId": "99999999-8888-7777-6666-555555555555",
+    "amount": "75.0042",
+    "currency": "USD",
+    "provider": "STRIPE_CARD",
+    "providerReference": "ch_3Qx9Ab2CdEfGhIjK",
+    "failureReason": "Insufficient funds",
+    "status": "FAILED"
+  }
+}

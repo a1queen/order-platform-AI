@@ -29,7 +29,6 @@ class HexagonalArchitectureTest {
 					.should().onlyDependOnClassesThat()
 					.resideInAnyPackage("java..", "..domain..", "..application..");
 
-	// TODO(M3-Step3): remove allowEmptyShould(true) once REST API classes are added.
 	@ArchTest
 	static final ArchRule apiShouldNotDependOnInfrastructureOrPersistenceOrKafka =
 			noClasses().that().resideInAPackage("..api..")
@@ -40,8 +39,7 @@ class HexagonalArchitectureTest {
 							"org.apache.kafka..",
 							"org.springframework.kafka..",
 							"org.springframework.jdbc.."
-					)
-					.allowEmptyShould(true);
+					);
 
 	@ArchTest
 	static final ArchRule jpaEntitiesShouldResideOnlyInInfrastructurePersistence =

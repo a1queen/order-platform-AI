@@ -16,9 +16,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import com.orderplatform.payment_service.application.port.out.PaymentRepository;
+import com.orderplatform.payment_service.application.port.out.ProcessedEventRepository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 class SimulatedPaymentProvidersTest {
 
@@ -170,25 +173,41 @@ class SimulatedPaymentProvidersTest {
 				.withUserConfiguration(
 						SimulatedPaymentProvidersConfiguration.class,
 						PaymentApplicationConfiguration.class
-				);
+				)
+				.withBean(PaymentRepository.class, () -> mock(PaymentRepository.class))
+				.withBean(ProcessedEventRepository.class, () -> mock(ProcessedEventRepository.class));
 
+		// Fail-closed when property is unset
 		contextRunner.run(context -> {
-			assertThat(context).hasSingleBean(PaymentFaultPolicy.class);
-			assertThat(context.getBean(PaymentFaultPolicy.class))
-					.isInstanceOf(StatelessSubCentPaymentFaultPolicy.class);
-			assertThat(context.getBeansOfType(PaymentProviderStrategy.class)).hasSize(2);
+			assertThat(context).doesNotHaveBean(PaymentFaultPolicy.class);
+			assertThat(context).doesNotHaveBean(SimulatedBlikGatewayAdapter.class);
+			assertThat(context).doesNotHaveBean(SimulatedStripeCardGatewayAdapter.class);
 
 			PaymentGateway gateway = context.getBean(PaymentGateway.class);
-			assertThat(gateway.charge(PaymentChargeCommand.forOrder(
+			assertThatThrownBy(() -> gateway.charge(PaymentChargeCommand.forOrder(
 					ORDER_ID_1, Money.of(new BigDecimal("10.0000"), "PLN")
-			)).provider()).isEqualTo(SimulatedBlikGatewayAdapter.PROVIDER);
-			assertThat(gateway.charge(PaymentChargeCommand.forOrder(
-					ORDER_ID_1, Money.of(new BigDecimal("10.0000"), "EUR")
-			)).provider()).isEqualTo(SimulatedStripeCardGatewayAdapter.PROVIDER);
-			assertThat(gateway.charge(PaymentChargeCommand.forOrder(
-					ORDER_ID_1, Money.of(new BigDecimal("10.0000"), "USD")
-			)).provider()).isEqualTo(SimulatedStripeCardGatewayAdapter.PROVIDER);
+			))).isInstanceOf(UnsupportedCurrencyException.class);
 		});
+
+		contextRunner
+				.withPropertyValues("payment.providers.simulated.enabled=true")
+				.run(context -> {
+					assertThat(context).hasSingleBean(PaymentFaultPolicy.class);
+					assertThat(context.getBean(PaymentFaultPolicy.class))
+							.isInstanceOf(StatelessSubCentPaymentFaultPolicy.class);
+					assertThat(context.getBeansOfType(PaymentProviderStrategy.class)).hasSize(2);
+
+					PaymentGateway gateway = context.getBean(PaymentGateway.class);
+					assertThat(gateway.charge(PaymentChargeCommand.forOrder(
+							ORDER_ID_1, Money.of(new BigDecimal("10.0000"), "PLN")
+					)).provider()).isEqualTo(SimulatedBlikGatewayAdapter.PROVIDER);
+					assertThat(gateway.charge(PaymentChargeCommand.forOrder(
+							ORDER_ID_1, Money.of(new BigDecimal("10.0000"), "EUR")
+					)).provider()).isEqualTo(SimulatedStripeCardGatewayAdapter.PROVIDER);
+					assertThat(gateway.charge(PaymentChargeCommand.forOrder(
+							ORDER_ID_1, Money.of(new BigDecimal("10.0000"), "USD")
+					)).provider()).isEqualTo(SimulatedStripeCardGatewayAdapter.PROVIDER);
+				});
 
 		contextRunner
 				.withPropertyValues("payment.providers.simulated.enabled=false")
@@ -206,6 +225,7 @@ class SimulatedPaymentProvidersTest {
 		ProgrammablePaymentFaultPolicy customTestPolicy = new ProgrammablePaymentFaultPolicy()
 				.enqueuePermanentDecline(ORDER_ID_1, "Scripted test decline");
 		contextRunner
+				.withPropertyValues("payment.providers.simulated.enabled=true")
 				.withBean(PaymentFaultPolicy.class, () -> customTestPolicy)
 				.run(context -> {
 					assertThat(context.getBean(PaymentFaultPolicy.class)).isSameAs(customTestPolicy);
