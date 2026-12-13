@@ -1,4 +1,18 @@
 {
+  "flyway-migration-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "client_edit_file|client_create_file|write_to_file|replace_file_content|multi_replace_file_content|edit_file|delete_file|remove_file|move_file|rename_file|run_command|manage_task|call_mcp_tool|mcp_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/flyway-migration-guard.ps1",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
   "test-quality-gate": {
     "Stop": [
       {

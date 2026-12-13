@@ -1,0 +1,17 @@
+{
+  "toolCall": {
+    "name": "run_command",
+    "args": {
+      "CommandLine": "Get-Content services/order-service/src/main/resources/db/migration/V1__init.sql",
+      "Cwd": "{{REPO_ROOT}}",
+      "WaitMsBeforeAsync": 5000
+    }
+  },
+  "stepIdx": 24,
+  "conversationId": "00000000-0000-0000-0000-000000000001",
+  "workspacePaths": [
+    "{{REPO_ROOT}}"
+  ],
+  "transcriptPath": "C:\\Users\\developer\\.gemini\\antigravity-acp\\conversations\\00000000-0000-0000-0000-000000000001.db",
+  "artifactDirectoryPath": "C:\\Users\\developer\\.gemini\\artifacts"
+}

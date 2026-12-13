@@ -15,6 +15,9 @@
 	<description>Payment Service - processes payments for orders and publishes payment events.</description>
 	<properties>
 		<java.version>25</java.version>
+		<skipTests>false</skipTests>
+		<skipUnitTests>${skipTests}</skipUnitTests>
+		<skipITs>${skipTests}</skipITs>
 	</properties>
 	<dependencies>
 		<dependency>
@@ -100,6 +103,12 @@
 			<artifactId>testcontainers-postgresql</artifactId>
 			<scope>test</scope>
 		</dependency>
+		<dependency>
+			<groupId>com.tngtech.archunit</groupId>
+			<artifactId>archunit-junit5</artifactId>
+			<version>1.4.1</version>
+			<scope>test</scope>
+		</dependency>
 	</dependencies>
 
 	<build>
@@ -109,9 +118,21 @@
 				<artifactId>spring-boot-maven-plugin</artifactId>
 			</plugin>
 			<plugin>
-				<!-- Runs *IT integration tests (Testcontainers) during 'mvn verify'. Version managed by the Spring Boot parent. -->
+				<!-- Runs unit tests (excluding @Tag("integration")). Skippable via -DskipUnitTests. -->
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-surefire-plugin</artifactId>
+				<configuration>
+					<excludedGroups>integration</excludedGroups>
+					<skipTests>${skipUnitTests}</skipTests>
+				</configuration>
+			</plugin>
+			<plugin>
+				<!-- Runs @Tag("integration") *IT tests (Testcontainers) during 'mvn verify'. Version managed by the Spring Boot parent. -->
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-failsafe-plugin</artifactId>
+				<configuration>
+					<skipITs>${skipITs}</skipITs>
+				</configuration>
 			</plugin>
 		</plugins>
 	</build>

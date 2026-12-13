@@ -15,6 +15,84 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Branch protection: configure "Flyway Migration Immutability" as a required status check on protected branches.
+  # Emergency override: apply the 'allow-migration-edit' label to the PR and manually re-run this CI job
+  # ('labeled' is intentionally omitted from the workflow pull_request trigger to avoid redundant matrix builds).
+  flyway-migration-guard:
+    name: Flyway Migration Immutability
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Check committed Flyway migrations for immutability
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          ALLOW_MIGRATION_EDIT: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'allow-migration-edit') }}
+        run: |
+          set -euo pipefail
+
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE_SHA="$PR_BASE_SHA"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "$ZERO_SHA" ]; then
+            BASE_SHA="$PUSH_BEFORE_SHA"
+          else
+            BASE_SHA="$(git merge-base origin/main HEAD)"
+          fi
+
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "::notice::Base commit '${BASE_SHA}' is unreachable (e.g. force-push); falling back to git merge-base origin/main HEAD."
+            BASE_SHA="$(git merge-base origin/main HEAD)"
+          fi
+
+          echo "Checking Flyway V*.sql migrations between ${BASE_SHA} and HEAD..."
+          DIFF_OUTPUT="$(git diff --no-renames --name-status "$BASE_SHA" HEAD -- '**/db/migration/V*.sql')"
+
+          if [ -z "$DIFF_OUTPUT" ]; then
+            echo "No Flyway V*.sql migration changes detected."
+            exit 0
+          fi
+
+          echo "$DIFF_OUTPUT"
+
+          VIOLATIONS=0
+          while IFS=$'\t' read -r STATUS FILE_PATH; do
+            [ -z "$STATUS" ] && continue
+            case "$STATUS" in
+              A)
+                echo "Allowed new migration: ${FILE_PATH}"
+                ;;
+              M|D|T)
+                if [ "$ALLOW_MIGRATION_EDIT" = "true" ]; then
+                  echo "::warning file=${FILE_PATH}::Flyway migration change (${STATUS}) bypassed via 'allow-migration-edit' PR label: ${FILE_PATH}"
+                else
+                  echo "::error file=${FILE_PATH}::Committed Flyway migration modified/deleted/type-changed (${STATUS}): ${FILE_PATH}. Create a new V{N+1}__*.sql migration instead."
+                  VIOLATIONS=$((VIOLATIONS + 1))
+                fi
+                ;;
+              *)
+                if [ "$ALLOW_MIGRATION_EDIT" = "true" ]; then
+                  echo "::warning file=${FILE_PATH}::Unexpected git status '${STATUS}' bypassed via 'allow-migration-edit' PR label: ${FILE_PATH}"
+                else
+                  echo "::error file=${FILE_PATH}::Unexpected git status '${STATUS}' on Flyway migration: ${FILE_PATH}"
+                  VIOLATIONS=$((VIOLATIONS + 1))
+                fi
+                ;;
+            esac
+          done <<< "$DIFF_OUTPUT"
+
+          if [ "$VIOLATIONS" -gt 0 ]; then
+            echo "::error::Flyway migration immutability check failed (${VIOLATIONS} violation(s)). To override intentionally on a PR, add the 'allow-migration-edit' label and re-run this job."
+            exit 1
+          fi
+
   build-and-test:
     name: ${{ matrix.service }}
     runs-on: ubuntu-latest
