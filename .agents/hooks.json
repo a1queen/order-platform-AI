@@ -2,7 +2,7 @@
   "flyway-migration-guard": {
     "PreToolUse": [
       {
-        "matcher": "client_edit_file|client_create_file|write_to_file|replace_file_content|multi_replace_file_content|edit_file|delete_file|remove_file|move_file|rename_file|run_command|manage_task|call_mcp_tool|mcp_.*",
+        "matcher": "client_edit_file|client_create_file|write_to_file|replace_file_content|multi_replace_file_content|edit_file|delete_file|remove_file|move_file|rename_file|run_command|manage_task|call_mcp_tool|mcp_.*_(execute_terminal_command|execute_tool|apply_patch|create_new_file|reformat_file|optimize_imports|rename_refactoring|delete_file|move_file|replace_text_in_file)",
         "hooks": [
           {
             "type": "command",
