@@ -17,21 +17,17 @@ import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.sli
 )
 class HexagonalArchitectureTest {
 
-	// TODO(M3-Step1): remove allowEmptyShould(true) once domain classes are added.
 	@ArchTest
 	static final ArchRule domainShouldOnlyDependOnJavaAndDomain =
 			classes().that().resideInAPackage("..domain..")
 					.should().onlyDependOnClassesThat()
-					.resideInAnyPackage("java..", "..domain..")
-					.allowEmptyShould(true);
+					.resideInAnyPackage("java..", "..domain..");
 
-	// TODO(M3-Step1/Step2): remove allowEmptyShould(true) once application ports/services are added.
 	@ArchTest
 	static final ArchRule applicationShouldOnlyDependOnJavaDomainAndApplication =
 			classes().that().resideInAPackage("..application..")
 					.should().onlyDependOnClassesThat()
-					.resideInAnyPackage("java..", "..domain..", "..application..")
-					.allowEmptyShould(true);
+					.resideInAnyPackage("java..", "..domain..", "..application..");
 
 	// TODO(M3-Step3): remove allowEmptyShould(true) once REST API classes are added.
 	@ArchTest
@@ -47,25 +43,19 @@ class HexagonalArchitectureTest {
 					)
 					.allowEmptyShould(true);
 
-	// TODO(M3-Step1): remove allowEmptyShould(true) once JPA @Entity classes are added.
 	@ArchTest
 	static final ArchRule jpaEntitiesShouldResideOnlyInInfrastructurePersistence =
 			classes().that().areAnnotatedWith(Entity.class)
-					.should().resideInAPackage("..infrastructure.persistence..")
-					.allowEmptyShould(true);
+					.should().resideInAPackage("..infrastructure.persistence..");
 
-	// TODO(M3-Step1): remove allowEmptyShould(true) once top-level subpackages contain compiled classes.
 	@ArchTest
 	static final ArchRule topLevelPackagesShouldBeFreeOfCycles =
 			slices().matching("com.orderplatform.payment_service.(*)..")
-					.should().beFreeOfCycles()
-					.allowEmptyShould(true);
+					.should().beFreeOfCycles();
 
-	// TODO(M3-Step1): remove allowEmptyShould(true) once production classes declare fields (rule targets fields).
 	@ArchTest
 	static final ArchRule noFieldInjection =
-			GeneralCodingRules.NO_CLASSES_SHOULD_USE_FIELD_INJECTION
-					.allowEmptyShould(true);
+			GeneralCodingRules.NO_CLASSES_SHOULD_USE_FIELD_INJECTION;
 
 	@ArchTest
 	static final ArchRule noStandardStreams =
