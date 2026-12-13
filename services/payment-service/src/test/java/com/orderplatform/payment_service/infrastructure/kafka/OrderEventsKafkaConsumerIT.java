@@ -78,7 +78,7 @@ class OrderEventsKafkaConsumerIT {
 	private KafkaListenerEndpointRegistry kafkaListenerEndpointRegistry;
 
 	@Autowired
-	private KafkaTemplate<String, String> kafkaTemplate;
+	private KafkaTemplate<Object, Object> kafkaTemplate;
 
 	@Autowired
 	private PaymentRepository paymentRepository;
@@ -249,7 +249,7 @@ class OrderEventsKafkaConsumerIT {
 	void skipsUnknownEventTypeCleanlyWithoutBlockingSubsequentOrderCreatedEvents() throws Exception {
 		UUID sharedPartitionKey = UUID.randomUUID();
 
-		ProducerRecord<String, String> unknownRecord = new ProducerRecord<>(
+		ProducerRecord<Object, Object> unknownRecord = new ProducerRecord<>(
 				TOPIC,
 				sharedPartitionKey.toString(),
 				"{\"eventType\":\"order.cancelled\",\"ignored\":true}"
@@ -297,7 +297,7 @@ class OrderEventsKafkaConsumerIT {
 	}
 
 	private void sendOrderCreatedRecord(UUID orderId, UUID eventId, String jsonPayload) throws Exception {
-		ProducerRecord<String, String> record = new ProducerRecord<>(TOPIC, orderId.toString(), jsonPayload);
+		ProducerRecord<Object, Object> record = new ProducerRecord<>(TOPIC, orderId.toString(), jsonPayload);
 		record.headers().add(new RecordHeader(
 				OrderCreatedEventV1ContractValidator.HEADER_EVENT_ID,
 				eventId.toString().getBytes(StandardCharsets.UTF_8)

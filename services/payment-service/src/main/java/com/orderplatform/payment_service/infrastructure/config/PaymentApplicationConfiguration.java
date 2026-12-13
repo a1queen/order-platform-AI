@@ -3,12 +3,14 @@ package com.orderplatform.payment_service.infrastructure.config;
 import java.time.Clock;
 import java.util.List;
 
+import com.orderplatform.payment_service.application.port.in.GetPaymentByOrderIdUseCase;
 import com.orderplatform.payment_service.application.port.in.ProcessOrderCreatedPaymentUseCase;
 import com.orderplatform.payment_service.application.port.out.PaymentGateway;
 import com.orderplatform.payment_service.application.port.out.PaymentProviderStrategy;
 import com.orderplatform.payment_service.application.port.out.PaymentRepository;
 import com.orderplatform.payment_service.application.port.out.ProcessedEventRepository;
 import com.orderplatform.payment_service.application.service.CurrencyRoutingPaymentGateway;
+import com.orderplatform.payment_service.application.service.GetPaymentByOrderIdService;
 import com.orderplatform.payment_service.application.service.ProcessOrderCreatedPaymentService;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
@@ -46,6 +48,12 @@ public class PaymentApplicationConfiguration {
 				paymentGateway,
 				clock
 		);
+	}
+
+	@Bean
+	@ConditionalOnMissingBean(GetPaymentByOrderIdUseCase.class)
+	GetPaymentByOrderIdUseCase getPaymentByOrderIdUseCase(PaymentRepository paymentRepository) {
+		return new GetPaymentByOrderIdService(paymentRepository);
 	}
 
 }
