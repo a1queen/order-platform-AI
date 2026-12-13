@@ -56,10 +56,20 @@ class KafkaErrorHandlingConfigurationTest {
 
 	@Test
 	void rejectsInvalidKafkaErrorHandlingProperties() {
-		assertThatThrownBy(() -> new KafkaErrorHandlingProperties(" ", null))
+		Duration validShutdown = Duration.ofSeconds(25);
+		assertThatThrownBy(() -> new KafkaErrorHandlingProperties(" ", validShutdown, null))
 				.isInstanceOf(IllegalArgumentException.class);
-		assertThatThrownBy(() -> new KafkaErrorHandlingProperties(" order.events.dlt", null))
+		assertThatThrownBy(() -> new KafkaErrorHandlingProperties(" order.events.dlt", validShutdown, null))
 				.isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> new KafkaErrorHandlingProperties("order.events.dlt", null, null))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("shutdown-timeout");
+		assertThatThrownBy(() -> new KafkaErrorHandlingProperties("order.events.dlt", Duration.ZERO, null))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("shutdown-timeout");
+		assertThatThrownBy(() -> new KafkaErrorHandlingProperties("order.events.dlt", Duration.ofMillis(-1), null))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("shutdown-timeout");
 		assertThatThrownBy(() -> new KafkaErrorHandlingProperties.Retry(
 				-1, Duration.ofMillis(100), 2.0, Duration.ofMillis(200)
 		)).isInstanceOf(IllegalArgumentException.class);

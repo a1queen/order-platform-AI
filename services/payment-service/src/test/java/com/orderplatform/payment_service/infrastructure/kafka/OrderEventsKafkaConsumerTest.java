@@ -23,8 +23,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.MDC;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -132,6 +135,51 @@ class OrderEventsKafkaConsumerTest {
 		assertThatThrownBy(() -> consumer.onOrderEvent(record))
 				.isInstanceOf(UnsupportedCurrencyException.class)
 				.hasMessageContaining("GBP");
+	}
+
+	@Test
+	void populatesMdcDuringUseCaseExecutionAndRestoresOnlyOwnKeysWithoutClearingTraceContext() {
+		ProcessOrderCreatedPaymentCommand command = ProcessOrderCreatedPaymentCommand.of(
+				EVENT_ID,
+				ORDER_ID,
+				new BigDecimal("21.4999"),
+				"EUR",
+				OCCURRED_AT
+		);
+		ConsumerRecord<String, String> record = recordWithHeaders(ORDER_ID.toString(), SAMPLE_JSON, "order.created");
+		when(contractValidator.validateAndMap(record.key(), record.headers(), record.value()))
+				.thenReturn(Optional.of(command));
+
+		MDC.put("traceId", "trace-abc-123");
+		try {
+			when(processOrderCreatedPaymentUseCase.process(command)).thenAnswer(invocation -> {
+				assertThat(MDC.get(OrderEventsKafkaConsumer.MDC_ORDER_ID)).isEqualTo(ORDER_ID.toString());
+				assertThat(MDC.get(OrderEventsKafkaConsumer.MDC_EVENT_ID)).isEqualTo(EVENT_ID.toString());
+				assertThat(MDC.get("traceId")).isEqualTo("trace-abc-123");
+				return new PaymentProcessingOutcome.SkippedDuplicateEvent(EVENT_ID, ORDER_ID);
+			});
+
+			consumer.onOrderEvent(record);
+
+			assertThat(MDC.get(OrderEventsKafkaConsumer.MDC_ORDER_ID)).isNull();
+			assertThat(MDC.get(OrderEventsKafkaConsumer.MDC_EVENT_ID)).isNull();
+			assertThat(MDC.get("traceId")).isEqualTo("trace-abc-123");
+
+			// Also verify MDC keys are cleaned up when use case throws an exception
+			doThrow(new TransientPaymentProviderException(PaymentProvider.of("STRIPE_CARD"), "Timeout"))
+					.when(processOrderCreatedPaymentUseCase)
+					.process(command);
+
+			assertThatThrownBy(() -> consumer.onOrderEvent(record))
+					.isInstanceOf(TransientPaymentProviderException.class);
+
+			assertThat(MDC.get(OrderEventsKafkaConsumer.MDC_ORDER_ID)).isNull();
+			assertThat(MDC.get(OrderEventsKafkaConsumer.MDC_EVENT_ID)).isNull();
+			assertThat(MDC.get("traceId")).isEqualTo("trace-abc-123");
+		}
+		finally {
+			MDC.remove("traceId");
+		}
 	}
 
 	private static ConsumerRecord<String, String> recordWithHeaders(String key, String value, String eventType) {

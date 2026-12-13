@@ -77,7 +77,15 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 	) {
 		if (body instanceof ProblemDetail problem && problem.getInstance() == null
 				&& request instanceof ServletWebRequest servletWebRequest) {
-			problem.setInstance(URI.create(servletWebRequest.getRequest().getRequestURI()));
+			String requestUri = servletWebRequest.getRequest().getRequestURI();
+			if (requestUri != null) {
+				try {
+					problem.setInstance(URI.create(requestUri));
+				}
+				catch (IllegalArgumentException ex) {
+					log.debug("Omitting malformed request URI from ProblemDetail instance: {}", requestUri, ex);
+				}
+			}
 		}
 		return super.createResponseEntity(body, headers, statusCode, request);
 	}

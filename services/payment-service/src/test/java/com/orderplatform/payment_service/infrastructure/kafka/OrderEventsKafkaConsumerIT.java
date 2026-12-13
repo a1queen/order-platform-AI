@@ -142,6 +142,7 @@ class OrderEventsKafkaConsumerIT {
 		assertThat(listenerContainer.getContainerProperties().getAckMode())
 				.isEqualTo(ContainerProperties.AckMode.RECORD);
 		assertThat(listenerContainer.getConcurrency()).isEqualTo(1);
+		assertThat(listenerContainer.getContainerProperties().getShutdownTimeout()).isEqualTo(25_000L);
 	}
 
 	@Test

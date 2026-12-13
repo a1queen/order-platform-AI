@@ -19,7 +19,7 @@ class StrictUtf8StringDeserializerTest {
 
 	@Test
 	void decodesValidUtf8BytesIncludingMultiByteCharacters() {
-		String input = "{\"currency\":\"PLN\",\"note\":\"Płatność €100\"}";
+		String input = "{\"currency\":\"EUR\",\"note\":\"Payment €100 — café\"}";
 		byte[] bytes = input.getBytes(StandardCharsets.UTF_8);
 
 		assertThat(deserializer.deserialize("order.events", bytes)).isEqualTo(input);

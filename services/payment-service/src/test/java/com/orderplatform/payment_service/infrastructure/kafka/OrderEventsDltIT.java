@@ -63,6 +63,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 @Tag("integration")
 @Import(TestcontainersConfiguration.class)
@@ -194,6 +195,7 @@ class OrderEventsDltIT {
 		});
 
 		verify(paymentGateway, times(1)).charge(argThat(cmd -> cmd.orderId().equals(validOrderId)));
+		verifyNoMoreInteractions(paymentGateway);
 		assertThat(countRows("payments")).isEqualTo(1L);
 		assertThat(countRows("processed_events")).isEqualTo(1L);
 	}

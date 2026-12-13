@@ -1,26 +1,21 @@
 package com.orderplatform.payment_service.infrastructure.kafka;
 
-import java.util.HashMap;
 import java.util.Map;
 
 import com.orderplatform.payment_service.domain.PaymentDomainValidationException;
 import com.orderplatform.payment_service.domain.PermanentPaymentException;
 import com.orderplatform.payment_service.domain.UnsupportedCurrencyException;
-import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
-import org.springframework.boot.kafka.autoconfigure.KafkaConnectionDetails;
-import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
+import org.springframework.boot.kafka.autoconfigure.DefaultKafkaProducerFactoryCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.kafka.core.DefaultKafkaProducerFactory;
+import org.springframework.kafka.config.ContainerCustomizer;
 import org.springframework.kafka.core.KafkaTemplate;
-import org.springframework.kafka.core.ProducerFactory;
+import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.support.ExponentialBackOffWithMaxRetries;
@@ -28,41 +23,37 @@ import org.springframework.kafka.support.serializer.DelegatingByTypeSerializer;
 import org.springframework.kafka.support.serializer.DeserializationException;
 
 /**
- * Configures Spring Kafka error handling, bounded exponential-backoff retries, and dead-letter publishing
- * to {@code order.events.dlt}.
+ * Configures Spring Kafka error handling, bounded exponential-backoff retries, listener graceful shutdown timeout,
+ * and dead-letter publishing to {@code order.events.dlt}.
  * <p>
- * The producer factory uses {@link DelegatingByTypeSerializer} supporting both {@link String} and raw {@code byte[]}
- * keys/values so {@link DeadLetterPublishingRecoverer} can safely publish both normal failed records and
- * {@link DeserializationException} poison-pill payloads.
+ * Customizes Spring Boot's auto-configured {@code DefaultKafkaProducerFactory} with {@link DelegatingByTypeSerializer}
+ * supporting both {@link String} and raw {@code byte[]} keys/values (while preserving Boot's native
+ * {@code KafkaConnectionDetails} and {@code SslBundles} support) so {@link DeadLetterPublishingRecoverer} can safely
+ * publish both normal failed records and {@link DeserializationException} poison-pill payloads.
  */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(KafkaErrorHandlingProperties.class)
 public class KafkaErrorHandlingConfiguration {
 
 	@Bean
-	@SuppressWarnings("removal")
-	ProducerFactory<Object, Object> kafkaProducerFactory(
-			KafkaProperties kafkaProperties,
-			ObjectProvider<KafkaConnectionDetails> connectionDetailsProvider
-	) {
-		Map<String, Object> props = new HashMap<>(kafkaProperties.buildProducerProperties());
-		connectionDetailsProvider.ifAvailable(details -> {
-			props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, details.getProducer().getBootstrapServers());
-			if (details.getProducer().getSecurityProtocol() != null) {
-				props.put(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, details.getProducer().getSecurityProtocol());
-			}
-		});
-		props.remove(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG);
-		props.remove(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG);
+	DefaultKafkaProducerFactoryCustomizer dltProducerFactoryCustomizer() {
+		return this::configureDelegatingSerializers;
+	}
 
-		DelegatingByTypeSerializer keySerializer = createStringOrBytesSerializer();
-		DelegatingByTypeSerializer valueSerializer = createStringOrBytesSerializer();
-		return new DefaultKafkaProducerFactory<>(props, keySerializer, valueSerializer);
+	@SuppressWarnings("unchecked")
+	private void configureDelegatingSerializers(
+			org.springframework.kafka.core.DefaultKafkaProducerFactory<?, ?> producerFactory
+	) {
+		var typedFactory = (org.springframework.kafka.core.DefaultKafkaProducerFactory<Object, Object>) producerFactory;
+		typedFactory.setKeySerializerSupplier(KafkaErrorHandlingConfiguration::createStringOrBytesSerializer);
+		typedFactory.setValueSerializerSupplier(KafkaErrorHandlingConfiguration::createStringOrBytesSerializer);
 	}
 
 	@Bean
-	KafkaTemplate<Object, Object> kafkaTemplate(ProducerFactory<Object, Object> kafkaProducerFactory) {
-		return new KafkaTemplate<>(kafkaProducerFactory);
+	ContainerCustomizer<Object, Object, ConcurrentMessageListenerContainer<Object, Object>>
+			listenerShutdownTimeoutCustomizer(KafkaErrorHandlingProperties properties) {
+		long shutdownTimeoutMillis = properties.shutdownTimeout().toMillis();
+		return container -> container.getContainerProperties().setShutdownTimeout(shutdownTimeoutMillis);
 	}
 
 	@Bean
