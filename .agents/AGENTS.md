@@ -2,8 +2,9 @@
 
 ## Architecture
 - Microservices monorepo:
-  - `services/order-service` (port 8081): order creation/retrieval REST API + transactional outbox publishing `order.created` (`v1`) to `order.events`.
-  - `services/payment-service` (port 8082): idempotent `order.events` Kafka consumer, currency-routed payment processing, `order.events.dlt` recovery, and `GET /api/v1/payments/{orderId}` (see `services/payment-service/AGENTS.md`).
+  - `services/order-service` (port 8081): order creation/retrieval REST API, transactional outbox publishing `order.created` (`v1`) to `order.events`, and `payment.events` saga consumer (see `services/order-service/AGENTS.md`).
+  - `services/payment-service` (port 8082): idempotent `order.events` Kafka consumer, currency-routed payment processing, `order.events.dlt` recovery, transactional outbox publishing to `payment.events`, and `GET /api/v1/payments/{orderId}` (see `services/payment-service/AGENTS.md`).
+- Shared asynchronous Order <-> Payment saga contract: `contracts/saga/order-payment.md`.
 - Tech stack: Java 25, Spring Boot, Maven, PostgreSQL, Flyway, Apache Kafka, Testcontainers.
 - Database per Service: each microservice owns its own database (`orders_db`, `payments_db`) and Flyway migrations. Do not create a shared `common-domain` module — event and API contracts live in `contracts/`.
 - Asynchronous communication uses the Transactional Outbox pattern, idempotent consumers, and Dead-Letter Topics (DLT).
@@ -22,6 +23,16 @@ Run commands from the target service directory (`services/<service-name>`):
 - Always start with a short implementation plan (files to change, database schema, contracts, edge cases, test cases) and wait for approval before editing code.
 - Prefer immutable DTOs (`record`) and `BigDecimal` paired with an explicit currency code for monetary amounts (never `double` or `float`).
 - Write all code, comments, tests, logs, SQL migrations, and documentation strictly in English.
+
+## Contract Freeze & Parallel Worktree Protocol (Milestone 4)
+- **Base & Branches**: Base branch `feat/saga-parallel` holds the Step 0 contract-freeze commit. Parallel worktrees branch from that commit: `feat/saga-payment-outbox` (Worktree A: `services/payment-service/**` only, migrations starting at `V3`) and `feat/saga-order-consumer` (Worktree B: `services/order-service/**` only, migrations starting at `V4`).
+- **Frozen Shared Files**: `contracts/**`, `.agents/**`, `README.md`, `docker-compose.yml`, and `.github/**` are read-only during parallel worktrees and change only in Step 0 or the final integration step on `feat/saga-parallel`.
+- **Contract-Change Protocol**: Never edit `contracts/**` inside a feature worktree; apply and verify any contract fix on `feat/saga-parallel`, then rebase both worktrees onto `feat/saga-parallel`.
+- **Pre-Approved `pom.xml` Changes** (zero new Maven coordinates):
+  - `services/order-service/pom.xml` (Worktree B): promote `com.networknt:json-schema-validator:3.0.9` from `test` to `compile`; add `<resources>` for `../../contracts/events/*.schema.json` -> `contracts/events` (retaining `src/main/resources`); add `<testResources>` for `../../contracts/events/examples/*.json` -> `contracts/events/examples` (retaining `src/test/resources`).
+  - `services/payment-service/pom.xml` (Worktree A): add `<testResources>` for `../../contracts/events/examples/*.json` -> `contracts/events/examples` (retaining `src/test/resources`).
+- **Worktree B Execution Order**: Implement the order state machine first (`V4`, `processed_events`, transitions, tests), then DLT / `DelegatingByTypeSerializer` / graceful-shutdown hardening; existing `KafkaOutboxEventSender` and all existing outbox tests must stay green without edited assertions.
+- **Isolation & Final Integration**: Use Testcontainers only during parallel work (never fixed-port `docker compose up`). After merging both branches into `feat/saga-parallel`, run `.\mvnw.cmd verify` in both services, commit and run a re-runnable cross-service E2E smoke script against `docker compose up -d` (asserting `PAID`, `.0042` -> `PAYMENT_FAILED`, and unsupported currency e.g. `GBP` staying `CREATED` with `404` payment and `order.events.dlt` trace), update shared docs, and run a single-pass Diff Audit.
 
 ## Audit Gates
 - Run **1** read-only `code-auditor` instance once for **Plan Audit** (before executing non-trivial step plans) and once for **Diff Audit** (after `.\mvnw.cmd verify` passes at the end of a step). Never fan out parallel auditors.

@@ -1,0 +1,15 @@
+{
+  "eventId": "10000000-0000-4000-8000-000000000011",
+  "eventType": "payment.succeeded",
+  "schemaVersion": 1,
+  "occurredAt": "2026-05-01T12:36:01.000000Z",
+  "aggregateId": "99999999-8888-7777-6666-555555555555",
+  "payload": {
+    "paymentId": "20000000-0000-4000-8000-000000000011",
+    "orderId": "99999999-8888-7777-6666-555555555555",
+    "amount": "149.9900",
+    "currency": "PLN",
+    "provider": "BLIK",
+    "status": "SUCCEEDED"
+  }
+}

@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderplatform.com/contracts/events/payment-failed.v1.schema.json",
+  "title": "PaymentFailedEventV1",
+  "description": "Published by payment-service to payment.events when an order payment settles as FAILED after a permanent provider decline.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "eventId",
+    "eventType",
+    "schemaVersion",
+    "occurredAt",
+    "aggregateId",
+    "payload"
+  ],
+  "properties": {
+    "eventId": {
+      "$ref": "#/$defs/uuid"
+    },
+    "eventType": {
+      "type": "string",
+      "const": "payment.failed"
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{6}Z$"
+    },
+    "aggregateId": {
+      "$ref": "#/$defs/uuid"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "paymentId",
+        "orderId",
+        "amount",
+        "currency",
+        "provider",
+        "failureReason",
+        "status"
+      ],
+      "properties": {
+        "paymentId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "orderId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "amount": {
+          "$ref": "#/$defs/positiveMonetaryAmount"
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "provider": {
+          "$ref": "#/$defs/providerCode"
+        },
+        "providerReference": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^\\S([\\s\\S]*\\S)?$"
+        },
+        "failureReason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^\\S([\\s\\S]*\\S)?$"
+        },
+        "status": {
+          "type": "string",
+          "const": "FAILED"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "positiveMonetaryAmount": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d{0,14})\\.\\d{4}$",
+      "not": {
+        "const": "0.0000"
+      }
+    },
+    "providerCode": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_]{0,31}$"
+    }
+  }
+}

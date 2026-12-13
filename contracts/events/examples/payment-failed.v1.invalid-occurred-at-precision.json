@@ -1,0 +1,17 @@
+{
+  "eventId": "10000000-0000-4000-8000-000000000015",
+  "eventType": "payment.failed",
+  "schemaVersion": 1,
+  "occurredAt": "2026-05-01T12:36:05.123Z",
+  "aggregateId": "99999999-8888-7777-6666-555555555555",
+  "payload": {
+    "paymentId": "20000000-0000-4000-8000-000000000015",
+    "orderId": "99999999-8888-7777-6666-555555555555",
+    "amount": "21.0042",
+    "currency": "EUR",
+    "provider": "STRIPE_CARD",
+    "providerReference": null,
+    "failureReason": "Card declined by issuing bank",
+    "status": "FAILED"
+  }
+}
