@@ -16,9 +16,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import com.orderplatform.payment_service.application.port.out.PaymentRepository;
+import com.orderplatform.payment_service.application.port.out.ProcessedEventRepository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 class SimulatedPaymentProvidersTest {
 
@@ -170,7 +173,9 @@ class SimulatedPaymentProvidersTest {
 				.withUserConfiguration(
 						SimulatedPaymentProvidersConfiguration.class,
 						PaymentApplicationConfiguration.class
-				);
+				)
+				.withBean(PaymentRepository.class, () -> mock(PaymentRepository.class))
+				.withBean(ProcessedEventRepository.class, () -> mock(ProcessedEventRepository.class));
 
 		contextRunner.run(context -> {
 			assertThat(context).hasSingleBean(PaymentFaultPolicy.class);
