@@ -461,7 +461,7 @@ class PaymentOutcomeKafkaConsumerIT {
 
 		@Bean
 		@Primary
-		PaymentOutcomeHandler paymentOutcomeHandler() {
+		PaymentOutcomeHandler testPaymentOutcomeHandler() {
 			return mock(PaymentOutcomeHandler.class);
 		}
 
