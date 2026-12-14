@@ -55,6 +55,7 @@ class PaymentOutboxPublisherIT {
 	private static final UUID AGGREGATE_ID = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
 	private static final String TOPIC = "payment.events";
 	private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
+	private record PendingPollIndex(String indexName, List<String> keyColumns, boolean valid, String predicate) { }
 
 	@Autowired
 	private OutboxStore outboxStore;
@@ -83,6 +84,56 @@ class PaymentOutboxPublisherIT {
 	@BeforeEach
 	void clearOutbox() {
 		jdbcClient.sql("TRUNCATE TABLE outbox_events").update();
+	}
+
+	@Test
+	void pendingPollIndexMatchesContractColumnsAndPredicate() {
+		List<PendingPollIndex> indexes = jdbcClient.sql("""
+				SELECT index_relation.relname AS index_name,
+				       (
+				           SELECT array_agg(attribute.attname ORDER BY key_column.ordinality)
+				           FROM unnest(index_metadata.indkey::int2[]) WITH ORDINALITY
+				               AS key_column(attnum, ordinality)
+				           JOIN pg_attribute attribute
+				               ON attribute.attrelid = table_relation.oid
+				              AND attribute.attnum = key_column.attnum
+				           WHERE key_column.ordinality <= index_metadata.indnkeyatts
+				       ) AS key_columns,
+				       index_metadata.indisvalid AS is_valid,
+				       pg_get_expr(index_metadata.indpred, index_metadata.indrelid) AS predicate
+				FROM pg_index index_metadata
+				JOIN pg_class table_relation ON table_relation.oid = index_metadata.indrelid
+				JOIN pg_namespace table_namespace ON table_namespace.oid = table_relation.relnamespace
+				JOIN pg_class index_relation ON index_relation.oid = index_metadata.indexrelid
+				WHERE table_namespace.nspname = current_schema()
+				  AND table_relation.relname = 'outbox_events'
+				ORDER BY index_relation.relname
+				""")
+				.query((resultSet, rowNumber) -> new PendingPollIndex(
+						resultSet.getString("index_name"),
+						List.of((String[]) resultSet.getArray("key_columns").getArray()),
+						resultSet.getBoolean("is_valid"),
+						resultSet.getString("predicate")
+				))
+				.list();
+
+		assertThat(indexes)
+				.filteredOn(index -> index.predicate() != null
+						&& "status='PENDING'".equals(normalizePredicate(index.predicate())))
+				.singleElement()
+				.satisfies(index -> {
+					assertThat(index.indexName()).isEqualTo("idx_outbox_events_pending_poll");
+					assertThat(index.keyColumns()).containsExactly("next_attempt_at", "created_at", "id");
+					assertThat(index.valid()).isTrue();
+					assertThat(normalizePredicate(index.predicate())).isEqualTo("status='PENDING'");
+				});
+	}
+
+	private static String normalizePredicate(String predicate) {
+		return predicate.replaceAll("::[a-zA-Z ]+", "")
+				.replace("(", "")
+				.replace(")", "")
+				.replaceAll("\\s+", "");
 	}
 
 	@Test
