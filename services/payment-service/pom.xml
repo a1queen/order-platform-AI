@@ -130,6 +130,19 @@
 				</includes>
 			</resource>
 		</resources>
+		<testResources>
+			<testResource>
+				<directory>src/test/resources</directory>
+			</testResource>
+			<testResource>
+				<directory>../../contracts/events/examples</directory>
+				<targetPath>contracts/events/examples</targetPath>
+				<filtering>false</filtering>
+				<includes>
+					<include>*.json</include>
+				</includes>
+			</testResource>
+		</testResources>
 		<plugins>
 			<plugin>
 				<groupId>org.springframework.boot</groupId>
