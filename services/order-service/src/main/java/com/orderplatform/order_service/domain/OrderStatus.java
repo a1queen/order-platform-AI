@@ -1,5 +1,7 @@
 package com.orderplatform.order_service.domain;
 
 public enum OrderStatus {
-	CREATED
+	CREATED,
+	PAID,
+	PAYMENT_FAILED
 }
