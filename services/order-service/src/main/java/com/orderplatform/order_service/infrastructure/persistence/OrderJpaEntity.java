@@ -53,6 +53,9 @@ class OrderJpaEntity implements Persistable<UUID> {
 	@Column(name = "created_at", nullable = false, updatable = false)
 	private Instant createdAt;
 
+	@Column(name = "updated_at", nullable = false)
+	private Instant updatedAt;
+
 	@ElementCollection(fetch = FetchType.LAZY)
 	@CollectionTable(name = "order_items", joinColumns = @JoinColumn(name = "order_id", nullable = false))
 	@OrderColumn(name = "line_number", nullable = false)
@@ -84,6 +87,7 @@ class OrderJpaEntity implements Persistable<UUID> {
 		this.idempotencyKey = idempotencyKey;
 		this.requestHash = requestHash;
 		this.createdAt = createdAt;
+		this.updatedAt = createdAt;
 		this.items = new ArrayList<>(items);
 		this.isNew = true;
 	}
@@ -130,6 +134,10 @@ class OrderJpaEntity implements Persistable<UUID> {
 
 	Instant getCreatedAt() {
 		return createdAt;
+	}
+
+	Instant getUpdatedAt() {
+		return updatedAt;
 	}
 
 	List<OrderItemEmbeddable> getItems() {
