@@ -4,6 +4,7 @@
 # Unix scripts must always use LF (they run in Linux CI and containers).
 mvnw text eol=lf
 *.sh text eol=lf
+.githooks/* text eol=lf
 
 # Windows scripts must always use CRLF.
 *.cmd text eol=crlf
