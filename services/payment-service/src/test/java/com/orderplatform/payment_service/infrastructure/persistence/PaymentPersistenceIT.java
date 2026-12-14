@@ -38,6 +38,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -51,6 +55,7 @@ class PaymentPersistenceIT {
 	private static final PaymentProvider BLIK = PaymentProvider.of("BLIK");
 	private static final PaymentProvider STRIPE_CARD = PaymentProvider.of("STRIPE_CARD");
 	private static final Instant FIXED_TIMESTAMP = Instant.parse("2026-04-12T14:30:00.123456Z");
+	private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
 
 	@Autowired
 	private PaymentRepository paymentRepository;
@@ -64,9 +69,12 @@ class PaymentPersistenceIT {
 	@Autowired
 	private JdbcClient jdbcClient;
 
+	@Autowired
+	private PlatformTransactionManager transactionManager;
+
 	@BeforeEach
 	void truncateTables() {
-		jdbcClient.sql("TRUNCATE TABLE payments, processed_events").update();
+		jdbcClient.sql("TRUNCATE TABLE payments, processed_events, outbox_events").update();
 	}
 
 	@Test
@@ -131,6 +139,7 @@ class PaymentPersistenceIT {
 		assertThat(paymentRepository.existsByOrderId(succeededOrderId)).isTrue();
 		assertThat(processedEventRepository.existsByEventId(succeededEventId)).isTrue();
 		assertThat(paymentRepository.findByOrderId(succeededOrderId)).contains(succeeded);
+		assertOutboxEvent(succeeded, "payment.succeeded");
 
 		UUID failedOrderId = UUID.randomUUID();
 		UUID failedEventId = UUID.randomUUID();
@@ -155,11 +164,69 @@ class PaymentPersistenceIT {
 		assertThat(loadedFailed.orElseThrow().providerReference()).isNull();
 		assertThat(loadedFailed.orElseThrow().failureReason()).isEqualTo("Card declined by issuer");
 		assertThat(processedEventRepository.existsByEventId(failedEventId)).isTrue();
+		assertOutboxEvent(failed, "payment.failed");
 
 		UUID standaloneOrderId = UUID.randomUUID();
 		Payment standalonePayment = succeededPayment(UUID.randomUUID(), standaloneOrderId);
 		paymentRepository.insert(standalonePayment);
 		assertThat(paymentRepository.findByOrderId(standaloneOrderId)).contains(standalonePayment);
+	}
+
+	@Test
+	void rollsBackProcessedPaymentAndOutboxAfterAllThreeFlushes() {
+		UUID orderId = UUID.randomUUID();
+		UUID eventId = UUID.randomUUID();
+		Payment payment = succeededPayment(UUID.randomUUID(), orderId);
+		ProcessedEvent processedEvent = ProcessedEvent.orderCreated(eventId, orderId, FIXED_TIMESTAMP);
+		TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
+
+		transactionTemplate.executeWithoutResult(status -> {
+			paymentRepository.insertWithProcessedEvent(payment, processedEvent);
+			assertThat(countPaymentsForOrders(List.of(orderId))).isEqualTo(1);
+			assertThat(countProcessedEventsForIds(List.of(eventId))).isEqualTo(1);
+			assertThat(countOutboxForOrders(List.of(orderId))).isEqualTo(1);
+			status.setRollbackOnly();
+		});
+
+		assertThat(countPaymentsForOrders(List.of(orderId))).isZero();
+		assertThat(countProcessedEventsForIds(List.of(eventId))).isZero();
+		assertThat(countOutboxForOrders(List.of(orderId))).isZero();
+	}
+
+	@Test
+	void duplicateOrderFailureOnPaymentFlushRollsBackProcessedEventAndWritesNoOutbox() {
+		UUID orderId = UUID.randomUUID();
+		Payment existingPayment = succeededPayment(UUID.randomUUID(), orderId);
+		paymentRepository.insert(existingPayment);
+
+		String sensitiveAmount = "987.6543";
+		String sensitiveCurrency = "EUR";
+		Payment duplicatePayment = Payment.succeeded(
+				UUID.randomUUID(),
+				orderId,
+				Money.of(new BigDecimal(sensitiveAmount), sensitiveCurrency),
+				new PaymentChargeResult(STRIPE_CARD, "sim-duplicate-order-reference"),
+				FIXED_TIMESTAMP
+		);
+		UUID eventId = UUID.randomUUID();
+		ProcessedEvent processedEvent = ProcessedEvent.orderCreated(eventId, orderId, FIXED_TIMESTAMP);
+		String serializedEnvelope = "{\"amount\":\"" + sensitiveAmount + "\",\"currency\":\""
+				+ sensitiveCurrency + "\"}";
+
+		assertThatThrownBy(() -> paymentRepository.insertWithProcessedEvent(duplicatePayment, processedEvent))
+				.isInstanceOf(DuplicateOrderPaymentException.class)
+				.satisfies(failure -> {
+					assertThat(failure.getMessage()).doesNotContain(
+							sensitiveAmount,
+							sensitiveCurrency,
+							serializedEnvelope
+					);
+					assertThat(failure.getCause()).isNull();
+				});
+
+		assertThat(countPaymentsForOrders(List.of(orderId))).isEqualTo(1);
+		assertThat(countProcessedEventsForIds(List.of(eventId))).isZero();
+		assertThat(countOutboxForOrders(List.of(orderId))).isZero();
 	}
 
 	@Test
@@ -248,6 +315,7 @@ class PaymentPersistenceIT {
 		paymentRepository.insertWithProcessedEvent(firstPayment, firstEvent);
 		assertThat(countPaymentsForOrders(List.of(orderId))).isEqualTo(1);
 		assertThat(countProcessedEventsForIds(List.of(firstEventId))).isEqualTo(1);
+		assertThat(countOutboxForOrders(List.of(orderId))).isEqualTo(1);
 
 		// Exact redelivery (same eventId + same orderId) -> DuplicateProcessedEventException
 		Payment redeliveryAttemptPayment = succeededPayment(UUID.randomUUID(), orderId);
@@ -257,6 +325,7 @@ class PaymentPersistenceIT {
 
 		assertThat(countPaymentsForOrders(List.of(orderId))).isEqualTo(1);
 		assertThat(countProcessedEventsForIds(List.of(firstEventId))).isEqualTo(1);
+		assertThat(countOutboxForOrders(List.of(orderId))).isEqualTo(1);
 
 		// Duplicate orderId with a DIFFERENT eventId -> DuplicateOrderPaymentException + full rollback
 		UUID secondEventId = UUID.randomUUID();
@@ -271,12 +340,14 @@ class PaymentPersistenceIT {
 		assertThat(processedEventRepository.existsByEventId(secondEventId)).isFalse();
 		assertThat(countPaymentsForOrders(List.of(orderId))).isEqualTo(1);
 		assertThat(countProcessedEventsForIds(List.of(firstEventId, secondEventId))).isEqualTo(1);
+		assertThat(countOutboxForOrders(List.of(orderId))).isEqualTo(1);
 
 		// Recovery path: record secondEventId alone in a separate short transaction so it cannot loop forever
 		processedEventRepository.insert(secondEvent);
 		assertThat(processedEventRepository.existsByEventId(secondEventId)).isTrue();
 		assertThat(countPaymentsForOrders(List.of(orderId))).isEqualTo(1);
 		assertThat(countProcessedEventsForIds(List.of(firstEventId, secondEventId))).isEqualTo(2);
+		assertThat(countOutboxForOrders(List.of(orderId))).isEqualTo(1);
 
 		// Repeating ProcessedEventRepository.insert for secondEventId -> DuplicateProcessedEventException
 		assertThatThrownBy(() -> processedEventRepository.insert(secondEvent))
@@ -338,6 +409,7 @@ class PaymentPersistenceIT {
 		Payment winningPayment = winners.getFirst().payment();
 		assertThat(countPaymentsForOrders(orderIds)).isEqualTo(1);
 		assertThat(countProcessedEventsForIds(List.of(sharedEventId))).isEqualTo(1);
+		assertThat(countOutboxForOrders(orderIds)).isEqualTo(1);
 		assertThat(paymentRepository.findByOrderId(winningPayment.orderId())).contains(winningPayment);
 
 		UUID recordedOrderIdForEvent = jdbcClient.sql(
@@ -383,6 +455,7 @@ class PaymentPersistenceIT {
 		AttemptOutcome winner = winners.getFirst();
 		assertThat(countPaymentsForOrders(List.of(sharedOrderId))).isEqualTo(1);
 		assertThat(countProcessedEventsForIds(eventIds)).isEqualTo(1);
+		assertThat(countOutboxForOrders(List.of(sharedOrderId))).isEqualTo(1);
 		assertThat(paymentRepository.findByOrderId(sharedOrderId)).contains(winner.payment());
 		assertThat(processedEventRepository.existsByEventId(winner.event().eventId())).isTrue();
 
@@ -423,6 +496,7 @@ class PaymentPersistenceIT {
 		AttemptOutcome winner = winners.getFirst();
 		assertThat(countPaymentsForOrders(List.of(sharedOrderId))).isEqualTo(1);
 		assertThat(countProcessedEventsForIds(List.of(sharedEventId))).isEqualTo(1);
+		assertThat(countOutboxForOrders(List.of(sharedOrderId))).isEqualTo(1);
 		assertThat(paymentRepository.findByOrderId(sharedOrderId)).contains(winner.payment());
 		assertThat(processedEventRepository.existsByEventId(sharedEventId)).isTrue();
 	}
@@ -525,6 +599,87 @@ class PaymentPersistenceIT {
 				.param("eventIds", eventIds)
 				.query(Long.class)
 				.single();
+	}
+
+	private long countOutboxForOrders(List<UUID> orderIds) {
+		return jdbcClient.sql("SELECT COUNT(*) FROM outbox_events WHERE aggregate_id IN (:orderIds)")
+				.param("orderIds", orderIds)
+				.query(Long.class)
+				.single();
+	}
+
+	private void assertOutboxEvent(Payment payment, String expectedEventType) {
+		assertThat(countOutboxForOrders(List.of(payment.orderId()))).isEqualTo(1);
+		OutboxRow outbox = jdbcClient.sql("""
+				SELECT id, aggregate_type, aggregate_id, event_type, schema_version,
+				       payload::text AS payload, status, created_at, next_attempt_at
+				FROM outbox_events
+				WHERE aggregate_id = :orderId
+				""")
+				.param("orderId", payment.orderId())
+				.query((resultSet, rowNumber) -> new OutboxRow(
+						resultSet.getObject("id", UUID.class),
+						resultSet.getString("aggregate_type"),
+						resultSet.getObject("aggregate_id", UUID.class),
+						resultSet.getString("event_type"),
+						resultSet.getInt("schema_version"),
+						resultSet.getString("payload"),
+						resultSet.getString("status"),
+						resultSet.getTimestamp("created_at").toInstant(),
+						resultSet.getTimestamp("next_attempt_at").toInstant()
+				))
+				.single();
+
+		assertThat(outbox.aggregateType()).isEqualTo("Payment");
+		assertThat(outbox.aggregateId()).isEqualTo(payment.orderId());
+		assertThat(outbox.eventType()).isEqualTo(expectedEventType);
+		assertThat(outbox.schemaVersion()).isEqualTo(1);
+		assertThat(outbox.status()).isEqualTo("PENDING");
+		assertThat(outbox.createdAt().getNano() % 1_000).isZero();
+		assertThat(outbox.nextAttemptAt()).isEqualTo(outbox.createdAt());
+
+		JsonNode envelope = JSON_MAPPER.readTree(outbox.payload());
+		assertThat(envelope.get("eventId").asString()).isEqualTo(outbox.id().toString());
+		assertThat(envelope.get("eventType").asString()).isEqualTo(expectedEventType);
+		assertThat(envelope.get("schemaVersion").asInt()).isEqualTo(1);
+		assertThat(envelope.get("occurredAt").asString()).isEqualTo(payment.createdAt().toString());
+		assertThat(envelope.get("aggregateId").asString()).isEqualTo(payment.orderId().toString());
+
+		JsonNode payload = envelope.get("payload");
+		assertThat(payload.get("paymentId").asString()).isEqualTo(payment.id().toString());
+		assertThat(payload.get("orderId").asString()).isEqualTo(payment.orderId().toString());
+		assertThat(payload.get("amount").asString())
+				.isEqualTo(payment.money().amount().setScale(4).toPlainString());
+		assertThat(payload.get("currency").asString()).isEqualTo(payment.money().currency());
+		assertThat(payload.get("provider").asString()).isEqualTo(payment.provider().code());
+		assertThat(payload.has("providerReference")).isTrue();
+		if (payment.providerReference() == null) {
+			assertThat(payload.get("providerReference").isNull()).isTrue();
+		}
+		else {
+			assertThat(payload.get("providerReference").asString()).isEqualTo(payment.providerReference());
+		}
+		assertThat(payload.get("status").asString()).isEqualTo(payment.status().name());
+		if (payment.status() == PaymentStatus.FAILED) {
+			assertThat(payload.get("failureReason").asString()).isEqualTo(payment.failureReason());
+		}
+		else {
+			assertThat(payload.has("failureReason")).isFalse();
+		}
+	}
+
+	private record OutboxRow(
+			UUID id,
+			String aggregateType,
+			UUID aggregateId,
+			String eventType,
+			int schemaVersion,
+			String payload,
+			String status,
+			Instant createdAt,
+			Instant nextAttemptAt
+	) {
+
 	}
 
 	private record AttemptOutcome(

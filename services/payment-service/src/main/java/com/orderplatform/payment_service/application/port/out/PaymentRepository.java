@@ -31,8 +31,8 @@ public interface PaymentRepository {
 	void insert(Payment payment);
 
 	/**
-	 * Atomically inserts a new {@link Payment} record and its corresponding {@link ProcessedEvent} deduplication
-	 * marker in a single short database transaction.
+	 * Atomically inserts a new {@link Payment} record, its corresponding {@link ProcessedEvent} deduplication marker,
+	 * and exactly one pending payment outbox event in a single short database transaction.
 	 * <p>
 	 * Callers <strong>must NOT</strong> invoke this method inside an existing open database transaction
 	 * (implementations use plain {@code @Transactional} {@code REQUIRED}), and external payment provider calls

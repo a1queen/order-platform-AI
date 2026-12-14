@@ -133,7 +133,7 @@ class OrderEventsDltIT {
 
 	@BeforeEach
 	void resetState() {
-		jdbcClient.sql("TRUNCATE TABLE payments, processed_events").update();
+		jdbcClient.sql("TRUNCATE TABLE payments, processed_events, outbox_events").update();
 		reset(paymentGateway);
 	}
 
