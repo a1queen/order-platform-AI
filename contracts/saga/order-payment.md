@@ -16,7 +16,7 @@ flowchart LR
 
 - `order-service` creates an order in status `CREATED` and atomically writes an `order.created` (`v1`) outbox row.
 - `payment-service` consumes `order.events`, executes the currency-routed payment provider outside any DB transaction, and atomically persists `processed_events`, `payments` (`SUCCEEDED` or `FAILED`), and a `payment.succeeded` / `payment.failed` (`v1`) outbox row.
-- `order-service` consumes `payment.events` and transitions the order from `CREATED` to `PAID` or `PAYMENT_FAILED`.
+- `order-service` consumes `payment.events` and applies payment-driven state transitions, including `EXPIRED -> PAID` when a late successful charge is confirmed. An expiration worker independently applies the configured `CREATED -> EXPIRED` timeout.
 
 ---
 
@@ -45,7 +45,7 @@ flowchart LR
 - **Duplicate header policy**:
   - Producers MUST emit each required header (`event-id`, `event-type`, `schema-version`) **strictly once** per record.
   - `order-service`'s `payment.events` consumer rejects records where any required header appears more than once (`headers.headers(name)` count `!= 1`) with non-retryable `InboundEventContractException` (routed to `payment.events.dlt`).
-  - *Cross-service note*: `payment-service`'s Milestone 3 `OrderCreatedEventV1ContractValidator` currently reads `headers.lastHeader(name)`; tightening it to reject duplicate headers is tracked in Section 7 (Backlog).
+  - `payment-service`'s `order.events` consumer MUST reject records where any required header appears more than once (`headers.headers(name)` count `!= 1`) with a non-retryable contract exception routed to `order.events.dlt` (0 retries).
 - **Cross-field invariants** (enforced by consumers after schema validation):
   - `Kafka record key == envelope.aggregateId == payload.orderId` (logical UUID equality after canonical 36-character format check).
   - `event-id` header `== envelope.eventId`.
@@ -93,8 +93,9 @@ All event schemas use **JSON Schema Draft 2020-12** with `"additionalProperties"
 
 ## 4. Order State Machine & Consumer (`order-service`)
 
-- **`OrderStatus`**: `CREATED` -> `PAID` | `PAYMENT_FAILED`.
-- **`OrderResponse`**: Expands only visible `status` values (`CREATED`, `PAID`, `PAYMENT_FAILED`). Does **not** add `paymentId`, `failureReason`, or `updatedAt` (payment details stay owned by `payment-service` on `GET /api/v1/payments/{orderId}`).
+- **`OrderStatus`**: `CREATED` -> `PAID` | `PAYMENT_FAILED` | `EXPIRED`; `EXPIRED` -> `PAID` only when a late `PaymentSucceeded` confirms the customer was charged. `PAID` never transitions to `EXPIRED`.
+- **Expiration**: A configurable order expiration TTL starts from order creation. When it elapses, an expiration worker conditionally transitions only `CREATED` orders to `EXPIRED`; it must not overwrite a concurrent payment outcome.
+- **`OrderResponse`**: Expands only visible `status` values (`CREATED`, `PAID`, `PAYMENT_FAILED`, `EXPIRED`). Does **not** add `paymentId`, `failureReason`, or `updatedAt` (payment details stay owned by `payment-service` on `GET /api/v1/payments/{orderId}`).
 - **Staged header-first dispatch** (before JSON parsing or DB access):
   - Present, trimmed, single unknown `event-type` header -> log `DEBUG`, **skip & acknowledge** without DB writes.
   - Missing, blank, untrimmed, invalid UTF-8, or duplicate required header, unsupported `schema-version`, malformed JSON, schema violation, or cross-field mismatch -> non-retryable `InboundEventContractException` / `DeserializationException` -> **0 retries -> `payment.events.dlt`** (no DB writes).
@@ -108,12 +109,20 @@ All event schemas use **JSON Schema Draft 2020-12** with `"additionalProperties"
 | Any | Any | `event.amount.compareTo(order.totalAmount) != 0` or `!event.currency.equals(order.currency)` | Rollback (do **not** mutate `orders` or write `processed_events`) | **DLT** (`OrderPaymentMismatchException`, 0 retries) |
 | `CREATED` | `payment.succeeded` | Amount & currency match | Atomic tx: insert `processed_events` + conditional `UPDATE orders SET status = 'PAID', updated_at = GREATEST(created_at, :now) WHERE id = :id AND status = 'CREATED'` | **Commit & ack** |
 | `CREATED` | `payment.failed` | Amount & currency match | Atomic tx: insert `processed_events` + conditional `UPDATE orders SET status = 'PAYMENT_FAILED', updated_at = GREATEST(created_at, :now) WHERE id = :id AND status = 'CREATED'` | **Commit & ack** |
+| `CREATED` | Expiration TTL elapsed | Order is still `CREATED` when expiration is applied | Conditional update to `EXPIRED`; expiration never overwrites a payment outcome | **Commit** |
+| `EXPIRED` | `payment.succeeded` | New `eventId`, amount & currency match; charge succeeded | Atomic tx: insert `processed_events` + transition to `PAID` | **Commit & ack** (late success wins because the customer was charged) |
+| `EXPIRED` | `payment.failed` | New `eventId`, amount & currency match | Commit `processed_events` only; keep status `EXPIRED` | **Skip & ack** (idempotent no-op) |
 | `PAID` | `payment.succeeded` | New `eventId`, amount & currency match | Commit `processed_events` only (no `orders` update); log `WARN` | **Skip & ack** (idempotent same-outcome duplicate) |
 | `PAYMENT_FAILED` | `payment.failed` | New `eventId`, amount & currency match | Commit `processed_events` only (no `orders` update); log `WARN` | **Skip & ack** (idempotent same-outcome duplicate) |
+| `PAID` | Expiration TTL elapsed | Order is no longer `CREATED` | No-op | **Commit / no-op** (`PAID` never transitions to `EXPIRED`) |
+| `EXPIRED` | Expiration TTL elapsed | Order is already expired | No-op | **Commit / no-op** |
 | `PAID` | `payment.failed` | New `eventId`, conflicting terminal outcome | Rollback (do **not** mutate `orders` or write `processed_events`) | **DLT** (`InvalidOrderStateTransitionException`, 0 retries) |
 | `PAYMENT_FAILED` | `payment.succeeded` | New `eventId`, conflicting terminal outcome | Rollback (do **not** mutate `orders` or write `processed_events`) | **DLT** (`InvalidOrderStateTransitionException`, 0 retries) |
+| `PAYMENT_FAILED` | Expiration TTL elapsed | Order is no longer `CREATED` | No-op | **Commit / no-op** (no transition between `PAYMENT_FAILED` and `EXPIRED`) |
 | Any | Any | Unexpected DB constraint violation (`DataIntegrityViolationException`) | Rollback | **DLT** (non-retryable, 0 retries) |
 | Any | Any | Transient DB error (e.g. `TransientDataAccessException`, timeout) | Rollback | **Retry** (`DefaultErrorHandler`, `max-retries=2`, `1s -> 2s`), then **DLT** if exhausted |
+
+**Race invariants:** `expire` versus `PaymentSucceeded` always converges to `PAID`: if success commits first, expiration's `status = 'CREATED'` predicate loses; if expiration commits first, the success event transitions `EXPIRED -> PAID`. `expire` versus `PaymentFailed` resolves to exactly one of `EXPIRED` or `PAYMENT_FAILED`, based on which conditional transition wins, and neither terminal state transitions to the other. The losing late `PaymentFailed` is marked processed when the order is `EXPIRED`.
 
 ### DB Concurrency & Schema (`order-service` `V4`)
 
@@ -127,8 +136,13 @@ All event schemas use **JSON Schema Draft 2020-12** with `"additionalProperties"
     1. `INSERT INTO processed_events (...) ON CONFLICT (event_id) DO NOTHING`. If `0` rows inserted, return duplicate-skip immediately without aborting the PostgreSQL transaction (`25P02`) or triggering Spring `rollbackOnly`.
     2. Lock the order row: `SELECT id, currency, total_amount, status FROM orders WHERE id = :id FOR UPDATE`.
     3. Delegate transition & monetary equality (`compareTo`) validation to pure `domain`/`application` logic.
-    4. Execute conditional `UPDATE orders SET status = :target, updated_at = GREATEST(created_at, :now) WHERE id = :id AND status = 'CREATED'` (assert `1` row updated; `GREATEST` prevents clock-skew `CHECK` violations).
+    4. Execute a conditional status update that matches the locked status and allowed transition (payment success may update `CREATED` or `EXPIRED`; payment failure and expiration may update only `CREATED`), setting `updated_at = GREATEST(created_at, :now)` and asserting exactly `1` row updated for a transition. The expiration worker likewise updates only rows still `CREATED`; this makes expiry/payment races converge according to the matrix.
     5. Any DLT-bound exception rolls back the transaction so `processed_events` stays clean for operator DLT replay.
+
+### Retention
+
+- **`outbox_events`** in both services: delete **only** rows with `status = 'PUBLISHED'` whose age exceeds the configured retention TTL, using batched deletion. **Never delete `PENDING` or `FAILED` rows**; they remain available for retry or operator recovery.
+- **`processed_events`** in both services: prune in batches, retaining records for at least as long as the corresponding Kafka topic retention (strictly no shorter). With the default 7-day topic retention, the processed-event retention must be at least 8 days; increase it whenever topic retention is increased.
 
 ### Consumer & DLT Configuration (`order-service`)
 
@@ -157,7 +171,7 @@ All event schemas use **JSON Schema Draft 2020-12** with `"additionalProperties"
 
 ### Outbox Schema & Publisher Parity
 
-- **Migration `V3__create_outbox_events_table.sql`** in `payment-service`: exact schema parity with `order-service` `V3__create_outbox_events_table.sql` (`PENDING`/`PUBLISHED`/`FAILED`, `retry_count`, `next_attempt_at`, `created_at`, `published_at`, `last_error VARCHAR(1024)`, and partial index `idx_outbox_events_pending_poll ON outbox_events (next_attempt_at, created_at, id) WHERE status = 'PENDING'`).
+- **Existing migrations**: `payment-service` has migrations through `V4` after Milestone 4; its `V3__create_outbox_events_table.sql` provides exact schema parity with `order-service` `V3__create_outbox_events_table.sql` (`PENDING`/`PUBLISHED`/`FAILED`, `retry_count`, `next_attempt_at`, `created_at`, `published_at`, `last_error VARCHAR(1024)`, and partial index `idx_outbox_events_pending_poll ON outbox_events (next_attempt_at, created_at, id) WHERE status = 'PENDING'`).
 - **Properties (`payment.outbox.*`)**: Exact parity with `order.outbox.*`:
   - `topic=payment.events`, `topic-partitions=3`, `topic-replicas=1`, `scheduling-enabled=true`, `poll-interval=1000ms`, `batch-size=20`, `max-retries=5`, `send-timeout=5s`, `max-block-timeout=3s`, `backoff.initial-delay=1s`, `backoff.multiplier=2.0`, `backoff.max-delay=60s`.
 - **Reference classes in `order-service`**: Mirror `OutboxConfiguration`, `OutboxProperties`, `OutboxPoller`, `OutboxPollerScheduler`, `OutboxRetryPolicy`, `KafkaOutboxEventSender`, `OutboxEventJsonSerializer`, `OutboxStore`, `ClaimedOutboxEvent`, `OutboxMessage`, `OutboxEventSender`, `OutboxPublishException`, `PostgresOutboxStore` (`FOR UPDATE SKIP LOCKED`, `REQUIRES_NEW`, lease fencing on `next_attempt_at = :claimedUntil`), `OutboxEventJpaEntity`, `OutboxStatus`, and `SpringDataOutboxEventRepository`.
@@ -165,40 +179,42 @@ All event schemas use **JSON Schema Draft 2020-12** with `"additionalProperties"
 
 ---
 
-## 6. End-to-End Failure Matrix & `CREATED` Liveness Gap
+## 6. End-to-End Failure Matrix & Expiration
 
 ### Unified Saga Failure Matrix
 
 | Stage | Fault Class | Persistence Effect | Resulting Topic / Status |
 |---|---|---|---|
-| `order-service` -> `order.events` | Kafka broker unavailable | Outbox row stays `PENDING` with exponential backoff, then `FAILED` after `max-retries` | Retried by `OutboxPoller`; order remains `CREATED` until published |
-| `payment-service` <- `order.events` | Permanent provider decline (`PermanentPaymentProviderException`) | `processed_events` + `payments(FAILED)` + `outbox_events(payment.failed)` | `payment.events` -> `order-service` sets `PAYMENT_FAILED` |
-| `payment-service` <- `order.events` | Transient provider error (`TransientPaymentProviderException`) | None while retrying; none if exhausted | Retried (`2` retries, `1s -> 2s`) -> `order.events.dlt`; order remains `CREATED` |
-| `payment-service` <- `order.events` | `UnsupportedCurrencyException` | **No `payments` row**, no `processed_events`, no outbox row | **0 retries -> `order.events.dlt`**; `GET /api/v1/payments/{orderId}` = `404`; order remains `CREATED` |
-| `payment-service` <- `order.events` | Deserialization / contract / domain validation error | **No `payments` row**, no `processed_events`, no outbox row | **0 retries -> `order.events.dlt`**; order remains `CREATED` |
-| `payment-service` -> `payment.events` | Kafka broker unavailable | Outbox row stays `PENDING` with backoff, then `FAILED` | Retried by `OutboxPoller`; order remains `CREATED` until published |
+| `order-service` -> `order.events` | Kafka broker unavailable | Outbox row stays `PENDING` with exponential backoff, then `FAILED` after `max-retries` | Retried by `OutboxPoller`; order remains `CREATED` until published or expiration, then `EXPIRED` if still unpublished |
+| `payment-service` <- `order.events` | Permanent provider decline (`PermanentPaymentProviderException`) | `processed_events` + `payments(FAILED)` + `outbox_events(payment.failed)` | `payment.events` -> `PAYMENT_FAILED` if applied before expiration; if applied after expiration, the order remains `EXPIRED` and the event is marked processed |
+| `payment-service` <- `order.events` | Transient provider error (`TransientPaymentProviderException`) | None while retrying; none if exhausted | Retried (`2` retries, `1s -> 2s`) -> `order.events.dlt`; order stays `CREATED` until expiration, then `EXPIRED` |
+| `payment-service` <- `order.events` | `UnsupportedCurrencyException` | **No `payments` row**, no `processed_events`, no outbox row | **0 retries -> `order.events.dlt`**; `GET /api/v1/payments/{orderId}` = `404`; order stays `CREATED` until expiration, then `EXPIRED` |
+| `payment-service` <- `order.events` | Deserialization / contract / domain validation error, including duplicate required headers | **No `payments` row**, no `processed_events`, no outbox row | **0 retries -> `order.events.dlt`**; order stays `CREATED` until expiration, then `EXPIRED` |
+| `payment-service` -> `payment.events` | Kafka broker unavailable | Outbox row stays `PENDING` with backoff, then `FAILED` | Retried by `OutboxPoller`; order may expire before publication, after which late success transitions it to `PAID` and late failure is an idempotent no-op |
 | `order-service` <- `payment.events` | Deserialization / contract / unknown order / mismatch / terminal conflict / constraint error | Transaction rolled back (no `orders` mutation, no `processed_events`) | **0 retries -> `payment.events.dlt`** |
 | `order-service` <- `payment.events` | Transient DB error | Transaction rolled back | Retried (`2` retries, `1s -> 2s`) -> `payment.events.dlt` |
 
-### `CREATED` Liveness Gap (Documented Design Trade-Off)
+### DLT Recovery and Expiration (Documented Design Trade-Off)
 
-- **Behavior**: `UnsupportedCurrencyException` and inbound contract/deserialization failures (as well as exhausted transient provider retries) route to `order.events.dlt` without creating a `payments` row (`GET /api/v1/payments/{orderId}` returns `404`) and without emitting `payment.failed`. Consequently, **the corresponding order remains in `CREATED` indefinitely**, with the only diagnostic trace living in `order.events.dlt`.
+- **Behavior**: `UnsupportedCurrencyException` and inbound contract/deserialization failures (as well as exhausted transient provider retries) route to `order.events.dlt` without creating a `payments` row (`GET /api/v1/payments/{orderId}` returns `404`) and without emitting `payment.failed`. The corresponding order remains `CREATED` only until its configured expiration TTL elapses, then transitions to `EXPIRED`; a later successful charge can still transition it to `PAID`, while a late failure leaves it `EXPIRED`.
 - **Rationale**: Retains the Milestone 3 decision and `V2` schema integrity (`payments.provider NOT NULL` with `^[A-Z][A-Z0-9_]{0,31}$`) without introducing synthetic sentinel providers or making `payload.provider` nullable. Unsupported currencies can represent an unconfigured provider deployment; routing to `order.events.dlt` preserves replayability once support is enabled rather than irreversibly failing the order.
 - **Operational recovery**: Alert on `order.events.dlt` consumer lag/depth; fix the root cause (e.g., enable currency strategy or repair payload) and replay the DLT record to `order.events`.
 
 ---
 
-## 7. Cross-Service E2E Verification & Backlog
+## 7. Cross-Service E2E Verification & Milestone 5 Reservations
 
 ### Re-Runnable E2E Smoke Verification
 
 The final integration step commits a **re-runnable E2E smoke script** (run against `docker compose up -d` with both `order-service` and `payment-service` running with `PAYMENT_PROVIDERS_SIMULATED_ENABLED=true`, after verifying `order.events`, `order.events.dlt`, `payment.events`, and `payment.events.dlt` exist with `>= 3` partitions) asserting all three core saga outcomes:
 1. **Happy path (`PAID`)**: Create an order in `PLN` or `EUR` (normal amount) -> `GET /api/v1/payments/{orderId}` returns `200 OK` (`SUCCEEDED`) -> `GET /api/v1/orders/{orderId}` transitions to `PAID`.
-2. **Permanent decline (`PAYMENT_FAILED`)**: Create an order with `.0042` sub-cent amount -> `GET /api/v1/payments/{orderId}` returns `200 OK` (`FAILED` with `failureReason`) -> `GET /api/v1/orders/{orderId}` transitions to `PAYMENT_FAILED`.
-3. **Unsupported currency liveness gap (`CREATED` + `order.events.dlt`)**: Create an order in an unsupported ISO-4217 currency (e.g., `GBP`) -> record appears in `order.events.dlt` -> `GET /api/v1/payments/{orderId}` returns `404 Not Found` -> `GET /api/v1/orders/{orderId}` remains `CREATED`.
+2. **Permanent decline (`PAYMENT_FAILED`)**: Before the configured expiration TTL elapses, create an order with `.0042` sub-cent amount -> `GET /api/v1/payments/{orderId}` returns `200 OK` (`FAILED` with `failureReason`) -> `GET /api/v1/orders/{orderId}` transitions to `PAYMENT_FAILED`.
+3. **Unsupported currency (`CREATED` + `order.events.dlt`)**: Create an order in an unsupported ISO-4217 currency (e.g., `GBP`) -> record appears in `order.events.dlt` -> `GET /api/v1/payments/{orderId}` returns `404 Not Found` -> before the configured expiration TTL elapses, `GET /api/v1/orders/{orderId}` remains `CREATED`.
 
-### Backlog
+### Milestone 5 Contract Reservations
 
-1. **`CREATED` liveness gap remediation**: Add a scheduled `CREATED` order expiry/timeout sweep (e.g., `CREATED -> CANCELLED`/`EXPIRED` after SLA) and/or explicit supported-currency allow-list validation in `order-service`.
-2. **`processed_events` retention**: Define and implement a bounded retention / pruning policy for `processed_events` in both `order-service` and `payment-service` to prevent unbounded table growth.
-3. **Header-duplication parity in `payment-service`**: Tighten `OrderCreatedEventV1ContractValidator` on `order.events` to reject duplicate required headers (`count != 1`) rather than reading `lastHeader`, matching `order-service`'s `payment.events` validator.
+The following migrations are reserved for the Milestone 5 implementation streams; these reservations are not permission to modify existing migrations:
+
+- **`order-service` `V5` (Stream 1)**: configurable order expiration and retention, including batched retention of eligible `outbox_events` and `processed_events` rows under the policies in Sections 4 and 5.
+- **`order-service` `V6` (Stream 3)**: keyset-pagination index.
+- **`payment-service` `V5` (Stream 2)**: retention index, if needed, for the batched retention policy.
