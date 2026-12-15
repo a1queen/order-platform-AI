@@ -5,15 +5,18 @@ import java.util.Map;
 import com.orderplatform.payment_service.domain.PaymentDomainValidationException;
 import com.orderplatform.payment_service.domain.PermanentPaymentException;
 import com.orderplatform.payment_service.domain.UnsupportedCurrencyException;
+import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.kafka.autoconfigure.DefaultKafkaProducerFactoryCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.ContainerCustomizer;
+import org.springframework.kafka.config.TopicBuilder;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
@@ -54,6 +57,20 @@ public class KafkaErrorHandlingConfiguration {
 			listenerShutdownTimeoutCustomizer(KafkaErrorHandlingProperties properties) {
 		long shutdownTimeoutMillis = properties.shutdownTimeout().toMillis();
 		return container -> container.getContainerProperties().setShutdownTimeout(shutdownTimeoutMillis);
+	}
+
+	@Bean
+	@ConditionalOnProperty(
+			prefix = "payment.kafka.consumer",
+			name = "enabled",
+			havingValue = "true",
+			matchIfMissing = true
+	)
+	NewTopic orderEventsDltTopic(KafkaErrorHandlingProperties properties) {
+		return TopicBuilder.name(properties.dltTopic())
+				.partitions(properties.dltTopicPartitions())
+				.replicas(properties.dltTopicReplicas())
+				.build();
 	}
 
 	@Bean
