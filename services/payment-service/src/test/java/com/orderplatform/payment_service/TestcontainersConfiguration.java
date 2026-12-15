@@ -81,7 +81,7 @@ public class TestcontainersConfiguration {
 
 		static final KafkaContainer KAFKA = new KafkaContainer(
 				DockerImageName.parse("apache/kafka:4.3.1")
-		);
+		).withEnv("KAFKA_AUTO_CREATE_TOPICS_ENABLE", "false");
 
 		static {
 			Startables.deepStart(POSTGRES, KAFKA).join();

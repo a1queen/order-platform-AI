@@ -37,6 +37,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -139,7 +140,7 @@ class ProcessOrderCreatedPaymentServiceTest {
 
 		ArgumentCaptor<Payment> paymentCaptor = ArgumentCaptor.forClass(Payment.class);
 		ArgumentCaptor<ProcessedEvent> eventCaptor = ArgumentCaptor.forClass(ProcessedEvent.class);
-		verify(paymentRepository).insertWithProcessedEvent(paymentCaptor.capture(), eventCaptor.capture());
+		verify(paymentRepository, times(1)).insertWithProcessedEvent(paymentCaptor.capture(), eventCaptor.capture());
 		verify(processedEventRepository, never()).insert(any());
 
 		Payment persistedPayment = paymentCaptor.getValue();
@@ -327,6 +328,7 @@ class ProcessOrderCreatedPaymentServiceTest {
 		PaymentProcessingOutcome outcome = service.process(command);
 
 		assertThat(outcome).isEqualTo(new PaymentProcessingOutcome.SkippedDuplicateEvent(EVENT_ID, ORDER_ID));
+		verify(paymentRepository, times(1)).insertWithProcessedEvent(any(), any());
 		verify(processedEventRepository, never()).insert(any());
 	}
 
@@ -347,6 +349,7 @@ class ProcessOrderCreatedPaymentServiceTest {
 		PaymentProcessingOutcome outcome = service.process(command);
 
 		assertThat(outcome).isEqualTo(new PaymentProcessingOutcome.SkippedAlreadySettledOrder(EVENT_ID, ORDER_ID));
+		verify(paymentRepository, times(1)).insertWithProcessedEvent(any(), any());
 		verify(processedEventRepository).insert(ProcessedEvent.orderCreated(EVENT_ID, ORDER_ID, FIXED_NOW));
 	}
 
@@ -369,6 +372,7 @@ class ProcessOrderCreatedPaymentServiceTest {
 		PaymentProcessingOutcome outcome = service.process(command);
 
 		assertThat(outcome).isEqualTo(new PaymentProcessingOutcome.SkippedAlreadySettledOrder(EVENT_ID, ORDER_ID));
+		verify(paymentRepository, times(1)).insertWithProcessedEvent(any(), any());
 		verify(processedEventRepository).insert(ProcessedEvent.orderCreated(EVENT_ID, ORDER_ID, FIXED_NOW));
 	}
 

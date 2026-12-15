@@ -125,7 +125,7 @@ class OrderEventsKafkaConsumerIT {
 
 	@BeforeEach
 	void resetStateAndSpy() {
-		jdbcClient.sql("TRUNCATE TABLE payments, processed_events").update();
+		jdbcClient.sql("TRUNCATE TABLE payments, processed_events, outbox_events").update();
 		transactionActiveDuringCharge.clear();
 		reset(paymentGateway);
 		doAnswer(invocation -> {

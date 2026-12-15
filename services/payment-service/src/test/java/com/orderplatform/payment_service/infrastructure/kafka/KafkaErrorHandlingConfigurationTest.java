@@ -57,17 +57,23 @@ class KafkaErrorHandlingConfigurationTest {
 	@Test
 	void rejectsInvalidKafkaErrorHandlingProperties() {
 		Duration validShutdown = Duration.ofSeconds(25);
-		assertThatThrownBy(() -> new KafkaErrorHandlingProperties(" ", validShutdown, null))
+		assertThatThrownBy(() -> new KafkaErrorHandlingProperties(" ", 3, (short) 1, validShutdown, null))
 				.isInstanceOf(IllegalArgumentException.class);
-		assertThatThrownBy(() -> new KafkaErrorHandlingProperties(" order.events.dlt", validShutdown, null))
+		assertThatThrownBy(() -> new KafkaErrorHandlingProperties(" order.events.dlt", 3, (short) 1, validShutdown, null))
 				.isInstanceOf(IllegalArgumentException.class);
-		assertThatThrownBy(() -> new KafkaErrorHandlingProperties("order.events.dlt", null, null))
+		assertThatThrownBy(() -> new KafkaErrorHandlingProperties("order.events.dlt", 2, (short) 1, validShutdown, null))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("dlt-topic-partitions");
+		assertThatThrownBy(() -> new KafkaErrorHandlingProperties("order.events.dlt", 3, (short) 0, validShutdown, null))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("dlt-topic-replicas");
+		assertThatThrownBy(() -> new KafkaErrorHandlingProperties("order.events.dlt", 3, (short) 1, null, null))
 				.isInstanceOf(IllegalArgumentException.class)
 				.hasMessageContaining("shutdown-timeout");
-		assertThatThrownBy(() -> new KafkaErrorHandlingProperties("order.events.dlt", Duration.ZERO, null))
+		assertThatThrownBy(() -> new KafkaErrorHandlingProperties("order.events.dlt", 3, (short) 1, Duration.ZERO, null))
 				.isInstanceOf(IllegalArgumentException.class)
 				.hasMessageContaining("shutdown-timeout");
-		assertThatThrownBy(() -> new KafkaErrorHandlingProperties("order.events.dlt", Duration.ofMillis(-1), null))
+		assertThatThrownBy(() -> new KafkaErrorHandlingProperties("order.events.dlt", 3, (short) 1, Duration.ofMillis(-1), null))
 				.isInstanceOf(IllegalArgumentException.class)
 				.hasMessageContaining("shutdown-timeout");
 		assertThatThrownBy(() -> new KafkaErrorHandlingProperties.Retry(

@@ -12,6 +12,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 @ConfigurationProperties(prefix = "payment.kafka")
 public record KafkaErrorHandlingProperties(
 		@DefaultValue("order.events.dlt") String dltTopic,
+		@DefaultValue("3") int dltTopicPartitions,
+		@DefaultValue("1") short dltTopicReplicas,
 		@DefaultValue("25s") Duration shutdownTimeout,
 		@DefaultValue Retry retry
 ) {
@@ -19,6 +21,12 @@ public record KafkaErrorHandlingProperties(
 	public KafkaErrorHandlingProperties {
 		if (dltTopic == null || dltTopic.isBlank() || !dltTopic.strip().equals(dltTopic)) {
 			throw new IllegalArgumentException("payment.kafka.dlt-topic must be non-blank and trimmed");
+		}
+		if (dltTopicPartitions < 3) {
+			throw new IllegalArgumentException("payment.kafka.dlt-topic-partitions must be at least 3");
+		}
+		if (dltTopicReplicas < 1) {
+			throw new IllegalArgumentException("payment.kafka.dlt-topic-replicas must be at least 1");
 		}
 		if (shutdownTimeout == null || shutdownTimeout.toMillis() < 1) {
 			throw new IllegalArgumentException("payment.kafka.shutdown-timeout must be >= 1ms");

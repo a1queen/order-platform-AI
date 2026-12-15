@@ -51,7 +51,7 @@ class GetPaymentIT {
 
 	@BeforeEach
 	void setUp() {
-		jdbcClient.sql("TRUNCATE TABLE payments, processed_events").update();
+		jdbcClient.sql("TRUNCATE TABLE payments, processed_events, outbox_events").update();
 		restClient = RestTestClient.bindToServer()
 				.baseUrl("http://localhost:" + port)
 				.build();

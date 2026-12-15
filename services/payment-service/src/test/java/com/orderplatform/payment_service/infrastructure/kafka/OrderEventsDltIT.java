@@ -107,6 +107,7 @@ class OrderEventsDltIT {
 	@DynamicPropertySource
 	static void configureIsolatedTopicsAndFastRetry(DynamicPropertyRegistry registry) {
 		registry.add("payment.kafka.order-events-topic", () -> SOURCE_TOPIC);
+		registry.add("payment.kafka.consumer.enabled", () -> true);
 		registry.add("spring.kafka.consumer.group-id", () -> TEST_GROUP_ID);
 		registry.add("payment.kafka.retry.initial-interval", () -> "50ms");
 		registry.add("payment.kafka.retry.max-interval", () -> "100ms");
@@ -114,8 +115,8 @@ class OrderEventsDltIT {
 
 	@BeforeAll
 	void createTopicsAndStartListener() throws Exception {
-		ensureTopicExistsWithThreePartitions(SOURCE_TOPIC);
-		ensureTopicExistsWithThreePartitions(DLT_TOPIC);
+		ensureSourceTopicExistsWithThreePartitions(SOURCE_TOPIC);
+		assertDltTopicHasThreePartitions();
 
 		var container = kafkaListenerEndpointRegistry.getListenerContainer(OrderEventsKafkaConsumer.LISTENER_ID);
 		assertThat(container).isInstanceOf(ConcurrentMessageListenerContainer.class);
@@ -133,7 +134,7 @@ class OrderEventsDltIT {
 
 	@BeforeEach
 	void resetState() {
-		jdbcClient.sql("TRUNCATE TABLE payments, processed_events").update();
+		jdbcClient.sql("TRUNCATE TABLE payments, processed_events, outbox_events").update();
 		reset(paymentGateway);
 	}
 
@@ -279,7 +280,7 @@ class OrderEventsDltIT {
 		assertThat(countRows("processed_events")).isEqualTo(1L);
 	}
 
-	private void ensureTopicExistsWithThreePartitions(String topicName) throws Exception {
+	private void ensureSourceTopicExistsWithThreePartitions(String topicName) throws Exception {
 		try (AdminClient adminClient = AdminClient.create(kafkaAdmin.getConfigurationProperties())) {
 			try {
 				adminClient.createTopics(List.of(new NewTopic(topicName, TOPIC_PARTITIONS, (short) 1)))
@@ -291,6 +292,16 @@ class OrderEventsDltIT {
 					throw ex;
 				}
 			}
+		}
+	}
+
+	private void assertDltTopicHasThreePartitions() throws Exception {
+		try (AdminClient adminClient = AdminClient.create(kafkaAdmin.getConfigurationProperties())) {
+			var description = adminClient.describeTopics(List.of(DLT_TOPIC))
+					.allTopicNames()
+					.get(15, TimeUnit.SECONDS)
+					.get(DLT_TOPIC);
+			assertThat(description.partitions()).hasSize(TOPIC_PARTITIONS);
 		}
 	}
 
