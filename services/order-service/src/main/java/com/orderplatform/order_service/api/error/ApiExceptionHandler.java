@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
+import com.orderplatform.order_service.api.pagination.InvalidOrderCursorException;
 import com.orderplatform.order_service.application.IdempotencyKeyConflictException;
 import com.orderplatform.order_service.application.OrderNotFoundException;
 import com.orderplatform.order_service.domain.OrderValidationException;
@@ -82,6 +83,15 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 		problem.setType(ProblemTypes.ORDER_NOT_FOUND);
 		problem.setTitle("Order not found");
 		return handleExceptionInternal(ex, problem, new HttpHeaders(), HttpStatus.NOT_FOUND, request);
+	}
+
+	@ExceptionHandler(InvalidOrderCursorException.class)
+	public ResponseEntity<Object> handleInvalidOrderCursor(InvalidOrderCursorException ex, WebRequest request) {
+		return validationProblemResponse(
+				ex,
+				List.of(new FieldViolation("cursor", "must be a valid opaque cursor")),
+				request
+		);
 	}
 
 	@Override

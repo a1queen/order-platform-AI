@@ -6,13 +6,22 @@ import java.util.Objects;
 import java.util.UUID;
 
 import com.orderplatform.order_service.api.dto.CreateOrderRequest;
+import com.orderplatform.order_service.api.dto.OrderPageResponse;
 import com.orderplatform.order_service.api.dto.OrderResponse;
+import com.orderplatform.order_service.api.pagination.OrderCursorCodec;
 import com.orderplatform.order_service.application.CreateOrderCommand;
 import com.orderplatform.order_service.application.CreateOrderResult;
 import com.orderplatform.order_service.application.CreateOrderService;
 import com.orderplatform.order_service.application.GetOrderService;
+import com.orderplatform.order_service.application.ListOrdersService;
+import com.orderplatform.order_service.application.OrderCursor;
+import com.orderplatform.order_service.application.OrderListQuery;
+import com.orderplatform.order_service.application.OrderPage;
 import com.orderplatform.order_service.domain.Order;
+import com.orderplatform.order_service.domain.OrderStatus;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.ResponseEntity;
@@ -22,6 +31,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -32,13 +42,19 @@ public class OrderController {
 
 	private final CreateOrderService createOrderService;
 	private final GetOrderService getOrderService;
+	private final ListOrdersService listOrdersService;
+	private final OrderCursorCodec orderCursorCodec;
 
 	public OrderController(
 			CreateOrderService createOrderService,
-			GetOrderService getOrderService
+			GetOrderService getOrderService,
+			ListOrdersService listOrdersService,
+			OrderCursorCodec orderCursorCodec
 	) {
 		this.createOrderService = Objects.requireNonNull(createOrderService, "createOrderService must not be null");
 		this.getOrderService = Objects.requireNonNull(getOrderService, "getOrderService must not be null");
+		this.listOrdersService = Objects.requireNonNull(listOrdersService, "listOrdersService must not be null");
+		this.orderCursorCodec = Objects.requireNonNull(orderCursorCodec, "orderCursorCodec must not be null");
 	}
 
 	@PostMapping
@@ -71,6 +87,25 @@ public class OrderController {
 			case CreateOrderResult.Replayed(var order) -> ResponseEntity
 					.ok(OrderResponseMapper.toResponse(order));
 		};
+	}
+
+	@GetMapping
+	public ResponseEntity<OrderPageResponse> listOrders(
+			@RequestParam(name = "customerId", required = false) UUID customerId,
+			@RequestParam(name = "status", required = false) OrderStatus status,
+			@RequestParam(name = "limit", defaultValue = "20")
+			@Min(value = OrderListQuery.MIN_LIMIT, message = "must be at least " + OrderListQuery.MIN_LIMIT)
+			@Max(value = OrderListQuery.MAX_LIMIT, message = "must be at most " + OrderListQuery.MAX_LIMIT)
+			int limit,
+			@RequestParam(name = "cursor", required = false) String cursor
+	) {
+		OrderCursor boundary = (cursor == null) ? null : orderCursorCodec.decode(cursor);
+		OrderPage page = listOrdersService.listOrders(new OrderListQuery(customerId, status, limit, boundary));
+		String nextCursor = (page.nextCursor() == null) ? null : orderCursorCodec.encode(page.nextCursor());
+		List<OrderResponse> orders = page.orders().stream()
+				.map(OrderResponseMapper::toResponse)
+				.toList();
+		return ResponseEntity.ok(new OrderPageResponse(orders, nextCursor, page.hasMore()));
 	}
 
 	@GetMapping("/{id}")
