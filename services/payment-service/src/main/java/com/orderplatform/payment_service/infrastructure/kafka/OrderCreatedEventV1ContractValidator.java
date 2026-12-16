@@ -35,10 +35,10 @@ import tools.jackson.databind.json.JsonMapper;
  * Offline single-parse JSON Schema Draft 2020-12 contract validator and mapper for {@code order.created} ({@code v1})
  * events consumed from {@code order.events}.
  * <p>
- * Performs staged header-first dispatch before JSON parsing: a present, trimmed unknown {@code event-type} returns
- * {@link Optional#empty()} so the consumer can skip and acknowledge unrelated event types cleanly, whereas missing,
- * malformed, or contract-violating {@code order.created} events throw non-retryable
- * {@link InboundEventContractException}.
+ * Performs staged header-first dispatch before JSON parsing, rejecting duplicate required headers before dispatch. A
+ * present, trimmed unknown {@code event-type} returns {@link Optional#empty()} so the consumer can skip and acknowledge
+ * unrelated event types cleanly; missing, malformed, or contract-violating {@code order.created} events throw
+ * non-retryable {@link InboundEventContractException}.
  */
 @Component
 public class OrderCreatedEventV1ContractValidator {
@@ -85,6 +85,7 @@ public class OrderCreatedEventV1ContractValidator {
 			Headers headers,
 			String payloadJson
 	) {
+		rejectDuplicateRequiredHeaders(headers);
 		String eventTypeHeader = requireStrictTrimmedHeader(headers, HEADER_EVENT_TYPE);
 		if (!EVENT_TYPE_ORDER_CREATED.equals(eventTypeHeader)) {
 			return Optional.empty();
@@ -170,6 +171,26 @@ public class OrderCreatedEventV1ContractValidator {
 			throw new InboundEventContractException("Event payload root must be a JSON object");
 		}
 		return root;
+	}
+
+	private static void rejectDuplicateRequiredHeaders(Headers headers) {
+		if (headers == null) {
+			return;
+		}
+		rejectDuplicateHeader(headers, HEADER_EVENT_ID);
+		rejectDuplicateHeader(headers, HEADER_EVENT_TYPE);
+		rejectDuplicateHeader(headers, HEADER_SCHEMA_VERSION);
+	}
+
+	private static void rejectDuplicateHeader(Headers headers, String headerName) {
+		int count = 0;
+		for (Header ignored : headers.headers(headerName)) {
+			if (++count > 1) {
+				throw new InboundEventContractException(
+						"Kafka header '" + headerName + "' must appear exactly once"
+				);
+			}
+		}
 	}
 
 	private void validateAgainstSchema(JsonNode root) {

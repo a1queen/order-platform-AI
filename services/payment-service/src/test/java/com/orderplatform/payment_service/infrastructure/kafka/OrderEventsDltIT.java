@@ -59,6 +59,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
@@ -102,6 +103,9 @@ class OrderEventsDltIT {
 	@MockitoSpyBean
 	private PaymentGateway paymentGateway;
 
+	@MockitoSpyBean
+	private OrderCreatedEventV1ContractValidator contractValidator;
+
 	private ConcurrentMessageListenerContainer<?, ?> listenerContainer;
 
 	@DynamicPropertySource
@@ -136,6 +140,7 @@ class OrderEventsDltIT {
 	void resetState() {
 		jdbcClient.sql("TRUNCATE TABLE payments, processed_events, outbox_events").update();
 		reset(paymentGateway);
+		reset(contractValidator);
 	}
 
 	@Test
@@ -243,6 +248,48 @@ class OrderEventsDltIT {
 	}
 
 	@Test
+	void routesDuplicateRequiredHeadersToDltWithoutRetriesOrDatabaseWrites() throws Exception {
+		List<String> requiredHeaders = List.of(
+				OrderCreatedEventV1ContractValidator.HEADER_EVENT_ID,
+				OrderCreatedEventV1ContractValidator.HEADER_EVENT_TYPE,
+				OrderCreatedEventV1ContractValidator.HEADER_SCHEMA_VERSION
+		);
+		List<UUID> orderIds = new ArrayList<>();
+
+		for (String requiredHeader : requiredHeaders) {
+			UUID orderId = UUID.randomUUID();
+			UUID eventId = UUID.randomUUID();
+			orderIds.add(orderId);
+			sendOrderCreatedRecord(
+					0,
+					orderId,
+					eventId,
+					buildOrderCreatedJson(eventId, orderId, "EUR", "55.0000"),
+					requiredHeader
+			);
+		}
+
+		await().atMost(AWAIT_TIMEOUT).untilAsserted(() -> {
+			List<ConsumerRecord<byte[], byte[]>> dltRecords = readDltRecordsFromSourceTopic();
+			List<ConsumerRecord<byte[], byte[]>> testDltRecords = dltRecords.stream()
+					.filter(record -> orderIds.stream().anyMatch(orderId -> orderId.toString()
+							.equals(new String(record.key(), StandardCharsets.UTF_8))))
+					.toList();
+			assertThat(testDltRecords).hasSize(requiredHeaders.size());
+			for (UUID orderId : orderIds) {
+				assertDltRecordPresent(testDltRecords, 0, orderId, InboundEventContractException.class.getName());
+			}
+		});
+
+		verify(contractValidator, times(requiredHeaders.size())).validateAndMap(any(), any(), any());
+		verifyNoMoreInteractions(contractValidator);
+		verifyNoMoreInteractions(paymentGateway);
+		assertThat(countRows("payments")).isZero();
+		assertThat(countRows("processed_events")).isZero();
+		assertThat(countRows("outbox_events")).isZero();
+	}
+
+	@Test
 	void retriesTransientProviderFailureExactConfiguredCountThenRoutesToDltWithoutCorruptingDb() throws Exception {
 		UUID transientOrderId = UUID.randomUUID();
 		UUID transientEventId = UUID.randomUUID();
@@ -306,6 +353,16 @@ class OrderEventsDltIT {
 	}
 
 	private void sendOrderCreatedRecord(int partition, UUID orderId, UUID eventId, String jsonPayload) throws Exception {
+		sendOrderCreatedRecord(partition, orderId, eventId, jsonPayload, null);
+	}
+
+	private void sendOrderCreatedRecord(
+			int partition,
+			UUID orderId,
+			UUID eventId,
+			String jsonPayload,
+			String duplicatedHeaderName
+	) throws Exception {
 		ProducerRecord<Object, Object> record = new ProducerRecord<>(
 				SOURCE_TOPIC,
 				partition,
@@ -324,7 +381,24 @@ class OrderEventsDltIT {
 				OrderCreatedEventV1ContractValidator.HEADER_SCHEMA_VERSION,
 				OrderCreatedEventV1ContractValidator.SUPPORTED_SCHEMA_VERSION_HEADER.getBytes(StandardCharsets.UTF_8)
 		));
+		if (duplicatedHeaderName != null) {
+			record.headers().add(new RecordHeader(
+					duplicatedHeaderName,
+					requiredHeaderValue(duplicatedHeaderName, eventId).getBytes(StandardCharsets.UTF_8)
+			));
+		}
 		kafkaTemplate.send(record).get(10, TimeUnit.SECONDS);
+	}
+
+	private static String requiredHeaderValue(String headerName, UUID eventId) {
+		return switch (headerName) {
+			case OrderCreatedEventV1ContractValidator.HEADER_EVENT_ID -> eventId.toString();
+			case OrderCreatedEventV1ContractValidator.HEADER_EVENT_TYPE ->
+					OrderCreatedEventV1ContractValidator.EVENT_TYPE_ORDER_CREATED;
+			case OrderCreatedEventV1ContractValidator.HEADER_SCHEMA_VERSION ->
+					OrderCreatedEventV1ContractValidator.SUPPORTED_SCHEMA_VERSION_HEADER;
+			default -> throw new IllegalArgumentException("Unsupported required header: " + headerName);
+		};
 	}
 
 	private List<ConsumerRecord<byte[], byte[]>> readDltRecordsFromSourceTopic() {

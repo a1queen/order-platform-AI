@@ -80,6 +80,22 @@ class OrderCreatedEventV1ContractValidatorTest {
 		assertThat(validator.validateAndMap("not-a-uuid", headers, "{malformed-json")).isEmpty();
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = {
+			OrderCreatedEventV1ContractValidator.HEADER_EVENT_ID,
+			OrderCreatedEventV1ContractValidator.HEADER_EVENT_TYPE,
+			OrderCreatedEventV1ContractValidator.HEADER_SCHEMA_VERSION
+	})
+	void rejectsDuplicateRequiredHeadersBeforeSkippingUnknownEventType(String headerName) {
+		Headers headers = validHeaders(FIXTURE_EVENT_ID, "order.cancelled", "1");
+		headers.add(headerName, duplicateHeaderValue(headerName).getBytes(StandardCharsets.UTF_8));
+
+		assertThatThrownBy(() -> validator.validateAndMap(null, headers, null))
+				.isInstanceOf(InboundEventContractException.class)
+				.hasMessageContaining(headerName)
+				.hasMessageContaining("exactly once");
+	}
+
 	@Test
 	void rejectsNullHeadersAndMissingOrNullHeaderValues() {
 		assertThatThrownBy(() -> validator.validateAndMap(FIXTURE_ORDER_ID, null, VALID_FIXTURE_JSON))
@@ -295,6 +311,15 @@ class OrderCreatedEventV1ContractValidatorTest {
 		headers.add(OrderCreatedEventV1ContractValidator.HEADER_SCHEMA_VERSION,
 				schemaVersion.getBytes(StandardCharsets.UTF_8));
 		return headers;
+	}
+
+	private static String duplicateHeaderValue(String headerName) {
+		return switch (headerName) {
+			case OrderCreatedEventV1ContractValidator.HEADER_EVENT_ID -> FIXTURE_EVENT_ID;
+			case OrderCreatedEventV1ContractValidator.HEADER_EVENT_TYPE -> "order.cancelled";
+			case OrderCreatedEventV1ContractValidator.HEADER_SCHEMA_VERSION -> "1";
+			default -> throw new IllegalArgumentException("Unsupported required header: " + headerName);
+		};
 	}
 
 	private static String loadFixture(String classpathPath) {
