@@ -56,11 +56,12 @@ class PaymentOutcomeCommandTest {
 	}
 
 	@Test
-	void paymentOutcomeResultPermitsExactlyTheThreeSpecifiedRecords() {
+	void paymentOutcomeResultPermitsExactlyTheFourSpecifiedRecords() {
 		assertThat(PaymentOutcomeResult.class.getPermittedSubclasses()).containsExactlyInAnyOrder(
 				PaymentOutcomeResult.Applied.class,
 				PaymentOutcomeResult.SkippedDuplicateEvent.class,
-				PaymentOutcomeResult.SkippedSameOutcome.class
+				PaymentOutcomeResult.SkippedSameOutcome.class,
+				PaymentOutcomeResult.SkippedLateFailure.class
 		);
 	}
 

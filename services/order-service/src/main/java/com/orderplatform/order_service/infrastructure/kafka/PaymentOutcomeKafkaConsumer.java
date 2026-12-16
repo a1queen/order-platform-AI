@@ -110,6 +110,10 @@ public class PaymentOutcomeKafkaConsumer {
 					record.topic(), record.partition(), record.offset(), record.key(), command.eventId(), command.orderId(),
 					skipped.outcome()
 			);
+			case PaymentOutcomeResult.SkippedLateFailure ignored -> log.info(
+					"Payment event handled topic={} partition={} offset={} key={} eventId={} orderId={} handlingOutcome=SkippedLateFailure paymentOutcome=FAILED",
+					record.topic(), record.partition(), record.offset(), record.key(), command.eventId(), command.orderId()
+			);
 		}
 	}
 

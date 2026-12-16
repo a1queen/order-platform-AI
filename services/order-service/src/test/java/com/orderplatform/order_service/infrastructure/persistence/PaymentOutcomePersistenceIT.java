@@ -20,6 +20,7 @@ import com.orderplatform.order_service.application.PaymentOutcome;
 import com.orderplatform.order_service.application.PaymentOutcomeCommand;
 import com.orderplatform.order_service.application.PaymentOutcomeResult;
 import com.orderplatform.order_service.application.port.in.PaymentOutcomeHandler;
+import com.orderplatform.order_service.application.port.out.OrderExpirationPort;
 import com.orderplatform.order_service.application.port.out.PaymentOutcomeTransaction;
 import com.orderplatform.order_service.domain.OrderStatus;
 import com.orderplatform.order_service.infrastructure.config.PaymentOutcomeHandlerConfiguration;
@@ -51,7 +52,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DataJpaTest(properties = "spring.jpa.hibernate.ddl-auto=validate", showSql = false)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@Import({PaymentOutcomeHandlerConfiguration.class, PaymentOutcomePersistenceIT.ClockConfiguration.class})
+@Import({
+		PaymentOutcomeHandlerConfiguration.class,
+		PaymentOutcomePersistenceIT.ClockConfiguration.class,
+		JdbcOrderExpirationAdapter.class
+})
 class PaymentOutcomePersistenceIT {
 
 	private static final Instant CREATED_AT = Instant.parse("2026-05-01T10:00:00.123456Z");
@@ -69,6 +74,9 @@ class PaymentOutcomePersistenceIT {
 
 	@Autowired
 	private PaymentOutcomeTransaction paymentOutcomeTransaction;
+
+	@Autowired
+	private OrderExpirationPort orderExpirationPort;
 
 	@Autowired
 	private SpringDataOrderRepository orderJpaRepository;
@@ -226,6 +234,66 @@ class PaymentOutcomePersistenceIT {
 		assertThat(orderJpaRepository.findById(orderId).orElseThrow().getStatus()).isEqualTo(expectedStatus);
 	}
 
+	@Test
+	void lateSuccessOnExpiredOrderTransitionsToPaid() {
+		UUID orderId = UUID.randomUUID();
+		UUID eventId = UUID.randomUUID();
+		persistOrder(orderId, OrderStatus.EXPIRED);
+
+		assertThat(handle(eventId, orderId, PaymentOutcome.SUCCEEDED, AMOUNT, CURRENCY))
+				.isEqualTo(new PaymentOutcomeResult.Applied(eventId, orderId, PaymentOutcome.SUCCEEDED));
+		assertThat(orderJpaRepository.findById(orderId).orElseThrow().getStatus()).isEqualTo(OrderStatus.PAID);
+		assertThat(processedEventIds(orderId)).containsExactly(eventId);
+		assertThat(updatedAt(orderId)).isEqualTo(OUTCOME_AT);
+	}
+
+	@Test
+	void lateFailureOnExpiredOrderCommitsMarkerWithoutChangingStatus() {
+		UUID orderId = UUID.randomUUID();
+		UUID eventId = UUID.randomUUID();
+		persistOrder(orderId, OrderStatus.EXPIRED);
+		Instant initialUpdatedAt = updatedAt(orderId);
+
+		assertThat(handle(eventId, orderId, PaymentOutcome.FAILED, AMOUNT, CURRENCY))
+				.isEqualTo(new PaymentOutcomeResult.SkippedLateFailure(eventId, orderId));
+		assertThat(orderJpaRepository.findById(orderId).orElseThrow().getStatus()).isEqualTo(OrderStatus.EXPIRED);
+		assertThat(processedEventIds(orderId)).containsExactly(eventId);
+		assertThat(eventType(eventId)).isEqualTo("payment.failed");
+		assertThat(updatedAt(orderId)).isEqualTo(initialUpdatedAt);
+	}
+
+	@Test
+	void expirationRacingWithPaymentSuccessAlwaysEndsPaid() throws Exception {
+		UUID orderId = UUID.randomUUID();
+		UUID eventId = UUID.randomUUID();
+		persistOrder(orderId, OrderStatus.CREATED);
+
+		List<Object> results = runExpirationAndPaymentConcurrently(orderId, eventId, PaymentOutcome.SUCCEEDED);
+
+		assertThat(results).filteredOn(PaymentOutcomeResult.Applied.class::isInstance).hasSize(1);
+		assertThat(orderJpaRepository.findById(orderId).orElseThrow().getStatus()).isEqualTo(OrderStatus.PAID);
+		assertThat(processedEventIds(orderId)).containsExactly(eventId);
+	}
+
+	@Test
+	void expirationRacingWithPaymentFailureEndsExpiredOrPaymentFailed() throws Exception {
+		UUID orderId = UUID.randomUUID();
+		UUID eventId = UUID.randomUUID();
+		persistOrder(orderId, OrderStatus.CREATED);
+
+		List<Object> results = runExpirationAndPaymentConcurrently(orderId, eventId, PaymentOutcome.FAILED);
+
+		OrderStatus status = orderJpaRepository.findById(orderId).orElseThrow().getStatus();
+		assertThat(status).isIn(OrderStatus.EXPIRED, OrderStatus.PAYMENT_FAILED);
+		assertThat(processedEventIds(orderId)).containsExactly(eventId);
+		if (status == OrderStatus.EXPIRED) {
+			assertThat(results).contains(new PaymentOutcomeResult.SkippedLateFailure(eventId, orderId));
+		}
+		else {
+			assertThat(results).contains(new PaymentOutcomeResult.Applied(eventId, orderId, PaymentOutcome.FAILED));
+		}
+	}
+
 	private OrderJpaEntity persistOrder(UUID id, OrderStatus status) {
 		OrderJpaEntity entity = new OrderJpaEntity(
 				id,
@@ -275,6 +343,29 @@ class PaymentOutcomePersistenceIT {
 			start.countDown();
 			return List.of(firstResult.get(20, TimeUnit.SECONDS), secondResult.get(20, TimeUnit.SECONDS));
 		}
+	}
+
+	private List<Object> runExpirationAndPaymentConcurrently(UUID orderId, UUID eventId, PaymentOutcome outcome)
+			throws Exception {
+		try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+			CountDownLatch ready = new CountDownLatch(2);
+			CountDownLatch start = new CountDownLatch(1);
+			Future<Integer> expirationResult = executor.submit(() -> expireAfterStart(ready, start));
+			Future<Object> paymentResult = executor.submit(() -> executeAfterStart(
+					new PaymentOutcomeCommandSpec(eventId, orderId, outcome), ready, start
+			));
+			assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+			start.countDown();
+			return List.of(expirationResult.get(20, TimeUnit.SECONDS), paymentResult.get(20, TimeUnit.SECONDS));
+		}
+	}
+
+	private int expireAfterStart(CountDownLatch ready, CountDownLatch start) throws InterruptedException {
+		ready.countDown();
+		if (!start.await(10, TimeUnit.SECONDS)) {
+			throw new IllegalStateException("Timed out waiting to start concurrent order expiration");
+		}
+		return orderExpirationPort.expireCreatedOrders(CREATED_AT, OUTCOME_AT, 1);
 	}
 
 	private Object executeAfterStart(PaymentOutcomeCommandSpec command, CountDownLatch ready, CountDownLatch start)

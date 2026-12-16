@@ -13,7 +13,7 @@ public interface PaymentOutcomeSession {
 
 	Optional<OrderSnapshot> findOrderForUpdate(UUID orderId);
 
-	void updateOrderStatus(UUID orderId, OrderStatus status, Instant updatedAt);
+	void updateOrderStatus(UUID orderId, OrderStatus expectedStatus, OrderStatus status, Instant updatedAt);
 
 	record OrderSnapshot(String currency, BigDecimal totalAmount, OrderStatus status) {
 	}

@@ -27,8 +27,10 @@ class PaymentOutcomeServiceTest {
 	void appliesSameOutcomeAndRejectsConflictingTerminalOutcomesAcrossStateMatrix() {
 		assertApplied(OrderStatus.CREATED, PaymentOutcome.SUCCEEDED, OrderStatus.PAID);
 		assertApplied(OrderStatus.CREATED, PaymentOutcome.FAILED, OrderStatus.PAYMENT_FAILED);
+		assertApplied(OrderStatus.EXPIRED, PaymentOutcome.SUCCEEDED, OrderStatus.PAID);
 		assertSameOutcome(OrderStatus.PAID, PaymentOutcome.SUCCEEDED);
 		assertSameOutcome(OrderStatus.PAYMENT_FAILED, PaymentOutcome.FAILED);
+		assertLateFailure(OrderStatus.EXPIRED, PaymentOutcome.FAILED);
 		assertInvalidTransition(OrderStatus.PAID, PaymentOutcome.FAILED);
 		assertInvalidTransition(OrderStatus.PAYMENT_FAILED, PaymentOutcome.SUCCEEDED);
 	}
@@ -126,6 +128,7 @@ class PaymentOutcomeServiceTest {
 		PaymentOutcomeResult result = service(session).handle(command(outcome, "10.000", "EUR"));
 
 		assertThat(result).isEqualTo(new PaymentOutcomeResult.Applied(EVENT_ID, ORDER_ID, outcome));
+		assertThat(session.expectedStatus).isEqualTo(current);
 		assertThat(session.updatedStatus).isEqualTo(target);
 		assertThat(session.updateCalls).isEqualTo(1);
 	}
@@ -135,6 +138,15 @@ class PaymentOutcomeServiceTest {
 
 		assertThat(service(session).handle(command(outcome, "10.00", "EUR")))
 				.isEqualTo(new PaymentOutcomeResult.SkippedSameOutcome(EVENT_ID, ORDER_ID, outcome));
+		assertThat(session.updateCalls).isZero();
+	}
+
+	private static void assertLateFailure(OrderStatus current, PaymentOutcome outcome) {
+		RecordingSession session = session(current, "EUR", "10.00");
+
+		assertThat(service(session).handle(command(outcome, "10.00", "EUR")))
+				.isEqualTo(new PaymentOutcomeResult.SkippedLateFailure(EVENT_ID, ORDER_ID));
+		assertThat(session.eventType).isEqualTo("payment.failed");
 		assertThat(session.updateCalls).isZero();
 	}
 
@@ -184,6 +196,7 @@ class PaymentOutcomeServiceTest {
 		private int findOrderCalls;
 		private int updateCalls;
 		private String eventType;
+		private OrderStatus expectedStatus;
 		private OrderStatus updatedStatus;
 		private Instant updatedAt;
 
@@ -205,8 +218,9 @@ class PaymentOutcomeServiceTest {
 		}
 
 		@Override
-		public void updateOrderStatus(UUID orderId, OrderStatus status, Instant updatedAt) {
+		public void updateOrderStatus(UUID orderId, OrderStatus expectedStatus, OrderStatus status, Instant updatedAt) {
 			updateCalls++;
+			this.expectedStatus = expectedStatus;
 			this.updatedStatus = status;
 			this.updatedAt = updatedAt;
 		}

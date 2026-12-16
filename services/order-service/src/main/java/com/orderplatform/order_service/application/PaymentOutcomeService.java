@@ -42,9 +42,13 @@ public class PaymentOutcomeService implements PaymentOutcomeHandler {
 		}
 
 		OrderStatus targetStatus = targetStatus(command.outcome());
-		if (order.status() == OrderStatus.CREATED) {
-			session.updateOrderStatus(command.orderId(), targetStatus, now);
+		if (order.status() == OrderStatus.CREATED
+				|| (order.status() == OrderStatus.EXPIRED && command.outcome() == PaymentOutcome.SUCCEEDED)) {
+			session.updateOrderStatus(command.orderId(), order.status(), targetStatus, now);
 			return new PaymentOutcomeResult.Applied(command.eventId(), command.orderId(), command.outcome());
+		}
+		if (order.status() == OrderStatus.EXPIRED && command.outcome() == PaymentOutcome.FAILED) {
+			return new PaymentOutcomeResult.SkippedLateFailure(command.eventId(), command.orderId());
 		}
 		if (order.status() == targetStatus) {
 			return new PaymentOutcomeResult.SkippedSameOutcome(command.eventId(), command.orderId(), command.outcome());
