@@ -9,7 +9,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doAnswer;
@@ -81,6 +86,49 @@ class OutboxPollerSchedulerTest {
 			releaseBatch.countDown();
 			scheduler.stop();
 			stopper.shutdownNow();
+		}
+	}
+
+	@Test
+	void logsRuntimeExceptionFromPollCycleWithExceptionMetadataAndContinuesPolling() throws Exception {
+		OutboxPoller poller = mock(OutboxPoller.class);
+		AtomicInteger calls = new AtomicInteger();
+		CountDownLatch secondPoll = new CountDownLatch(1);
+		doAnswer(invocation -> {
+			if (calls.incrementAndGet() == 1) {
+				throw new IllegalStateException("database unavailable");
+			}
+			secondPoll.countDown();
+			return null;
+		}).when(poller).pollOnce();
+		OutboxPollerScheduler scheduler = new OutboxPollerScheduler(poller, Duration.ofMillis(10));
+
+		Logger logger = (Logger) LoggerFactory.getLogger(OutboxPollerScheduler.class);
+		Level previousLevel = logger.getLevel();
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		logger.addAppender(appender);
+		logger.setLevel(Level.WARN);
+		try {
+			scheduler.start();
+			assertThat(secondPoll.await(2, TimeUnit.SECONDS)).isTrue();
+			scheduler.stop();
+
+			assertThat(calls.get()).isGreaterThanOrEqualTo(2);
+			assertThat(appender.list).hasSize(1);
+			ILoggingEvent event = appender.list.getFirst();
+			assertThat(event.getLevel()).isEqualTo(Level.ERROR);
+			assertThat(event.getFormattedMessage())
+					.contains("Outbox polling cycle failed", "failureCode=POLL_FAILED", "exceptionType=IllegalStateException");
+			assertThat(event.getThrowableProxy()).isNotNull();
+			assertThat(event.getThrowableProxy().getClassName()).isEqualTo(IllegalStateException.class.getName());
+			assertThat(event.getThrowableProxy().getMessage()).isEqualTo("database unavailable");
+		}
+		finally {
+			scheduler.stop();
+			logger.detachAppender(appender);
+			appender.stop();
+			logger.setLevel(previousLevel);
 		}
 	}
 

@@ -90,8 +90,12 @@ public class OutboxPollerScheduler implements SmartLifecycle {
 		try {
 			outboxPoller.pollOnce();
 		}
-		catch (RuntimeException ignored) {
-			log.error("Outbox polling cycle failed (failureCode=POLL_FAILED)");
+		catch (RuntimeException ex) {
+			log.error(
+					"Outbox polling cycle failed (failureCode=POLL_FAILED, exceptionType={})",
+					ex.getClass().getSimpleName(),
+					ex
+			);
 		}
 	}
 
