@@ -57,7 +57,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 				.map(v -> new FieldViolation(v.field(), v.message()))
 				.sorted(VIOLATION_ORDER)
 				.toList();
-		return validationProblemResponse(ex, errors, request);
+		return validationProblemResponse(ex, errors, new HttpHeaders(), request);
 	}
 
 	@ExceptionHandler(IdempotencyKeyConflictException.class)
@@ -65,23 +65,23 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 			IdempotencyKeyConflictException ex,
 			WebRequest request
 	) {
-		ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+		ProblemDetail problem = createProblem(
 				HttpStatus.CONFLICT,
+				ProblemTypes.IDEMPOTENCY_KEY_CONFLICT,
+				"Idempotency key conflict",
 				"The Idempotency-Key has already been used with a different request payload."
 		);
-		problem.setType(ProblemTypes.IDEMPOTENCY_KEY_CONFLICT);
-		problem.setTitle("Idempotency key conflict");
 		return handleExceptionInternal(ex, problem, new HttpHeaders(), HttpStatus.CONFLICT, request);
 	}
 
 	@ExceptionHandler(OrderNotFoundException.class)
 	public ResponseEntity<Object> handleOrderNotFound(OrderNotFoundException ex, WebRequest request) {
-		ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+		ProblemDetail problem = createProblem(
 				HttpStatus.NOT_FOUND,
+				ProblemTypes.ORDER_NOT_FOUND,
+				"Order not found",
 				"Order with id '" + ex.getOrderId() + "' was not found."
 		);
-		problem.setType(ProblemTypes.ORDER_NOT_FOUND);
-		problem.setTitle("Order not found");
 		return handleExceptionInternal(ex, problem, new HttpHeaders(), HttpStatus.NOT_FOUND, request);
 	}
 
@@ -90,6 +90,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 		return validationProblemResponse(
 				ex,
 				List.of(new FieldViolation("cursor", "must be a valid opaque cursor")),
+				new HttpHeaders(),
 				request
 		);
 	}
@@ -102,7 +103,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 			WebRequest request
 	) {
 		List<FieldViolation> errors = extractBindingErrors(ex.getBindingResult());
-		return validationProblemResponse(ex, errors, request);
+		return validationProblemResponse(ex, errors, headers, request);
 	}
 
 	@Override
@@ -120,15 +121,12 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 			else {
 				String fieldName = resolveParameterName(result.getMethodParameter());
 				for (MessageSourceResolvable resolvable : result.getResolvableErrors()) {
-					String message = (resolvable.getDefaultMessage() != null)
-							? resolvable.getDefaultMessage()
-							: "invalid value";
-					errors.add(new FieldViolation(fieldName, message));
+					errors.add(new FieldViolation(fieldName, messageOrDefault(resolvable)));
 				}
 			}
 		}
 		errors.sort(VIOLATION_ORDER);
-		return validationProblemResponse(ex, errors, request);
+		return validationProblemResponse(ex, errors, headers, request);
 	}
 
 	@Override
@@ -142,7 +140,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 			List<FieldViolation> errors = List.of(
 					new FieldViolation(missingHeader.getHeaderName(), "required header is missing")
 			);
-			return validationProblemResponse(ex, errors, request);
+			return validationProblemResponse(ex, errors, headers, request);
 		}
 		return super.handleServletRequestBindingException(ex, headers, status, request);
 	}
@@ -158,7 +156,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 				? mismatch.getName()
 				: (ex.getPropertyName() != null ? ex.getPropertyName() : "parameter");
 		List<FieldViolation> errors = List.of(new FieldViolation(fieldName, "invalid value format"));
-		return validationProblemResponse(ex, errors, request);
+		return validationProblemResponse(ex, errors, headers, request);
 	}
 
 	@Override
@@ -173,28 +171,28 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 			String path = formatJacksonPath(databindEx.getPath());
 			if (!path.isEmpty()) {
 				List<FieldViolation> errors = List.of(new FieldViolation(path, "invalid value format"));
-				return validationProblemResponse(ex, errors, request);
+				return validationProblemResponse(ex, errors, headers, request);
 			}
 		}
 
-		ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+		ProblemDetail problem = createProblem(
 				HttpStatus.BAD_REQUEST,
+				ProblemTypes.MALFORMED_REQUEST,
+				"Malformed request",
 				"Request body could not be read or is malformed JSON."
 		);
-		problem.setType(ProblemTypes.MALFORMED_REQUEST);
-		problem.setTitle("Malformed request");
 		return handleExceptionInternal(ex, problem, headers, HttpStatus.BAD_REQUEST, request);
 	}
 
 	@ExceptionHandler(Exception.class)
 	public ResponseEntity<Object> handleUnexpectedException(Exception ex, WebRequest request) {
 		log.error("Unhandled exception while processing request", ex);
-		ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+		ProblemDetail problem = createProblem(
 				HttpStatus.INTERNAL_SERVER_ERROR,
+				ProblemTypes.INTERNAL_ERROR,
+				"Internal server error",
 				"An unexpected error occurred."
 		);
-		problem.setType(ProblemTypes.INTERNAL_ERROR);
-		problem.setTitle("Internal server error");
 		return handleExceptionInternal(ex, problem, new HttpHeaders(), HttpStatus.INTERNAL_SERVER_ERROR, request);
 	}
 
@@ -207,7 +205,15 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 	) {
 		if (body instanceof ProblemDetail problem && problem.getInstance() == null
 				&& request instanceof ServletWebRequest servletWebRequest) {
-			problem.setInstance(URI.create(servletWebRequest.getRequest().getRequestURI()));
+			String requestUri = servletWebRequest.getRequest().getRequestURI();
+			if (requestUri != null && !requestUri.isBlank()) {
+				try {
+					problem.setInstance(URI.create(requestUri));
+				}
+				catch (IllegalArgumentException ex) {
+					log.debug("Omitting malformed request URI from ProblemDetail instance");
+				}
+			}
 		}
 		return super.createResponseEntity(body, headers, statusCode, request);
 	}
@@ -215,65 +221,75 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 	private ResponseEntity<Object> validationProblemResponse(
 			Exception ex,
 			List<FieldViolation> errors,
+			HttpHeaders headers,
 			WebRequest request
 	) {
-		ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+		ProblemDetail problem = createProblem(
 				HttpStatus.BAD_REQUEST,
+				ProblemTypes.VALIDATION_ERROR,
+				"Validation failed",
 				"The request contains invalid values."
 		);
-		problem.setType(ProblemTypes.VALIDATION_ERROR);
-		problem.setTitle("Validation failed");
 		problem.setProperty("errors", errors);
-		return handleExceptionInternal(ex, problem, new HttpHeaders(), HttpStatus.BAD_REQUEST, request);
+		return handleExceptionInternal(ex, problem, headers, HttpStatus.BAD_REQUEST, request);
+	}
+
+	private static ProblemDetail createProblem(HttpStatus status, URI type, String title, String detail) {
+		ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
+		problem.setType(type);
+		problem.setTitle(title);
+		return problem;
 	}
 
 	private static List<FieldViolation> extractBindingErrors(Errors errors) {
 		List<FieldViolation> violations = new ArrayList<>();
 		for (FieldError fieldError : errors.getFieldErrors()) {
-			String message = (fieldError.getDefaultMessage() != null)
-					? fieldError.getDefaultMessage()
-					: "invalid value";
-			violations.add(new FieldViolation(fieldError.getField(), message));
+			violations.add(new FieldViolation(fieldError.getField(), messageOrDefault(fieldError)));
 		}
 		for (ObjectError globalError : errors.getGlobalErrors()) {
-			String message = (globalError.getDefaultMessage() != null)
-					? globalError.getDefaultMessage()
-					: "invalid value";
-			violations.add(new FieldViolation(globalError.getObjectName(), message));
+			violations.add(new FieldViolation(globalError.getObjectName(), messageOrDefault(globalError)));
 		}
 		violations.sort(VIOLATION_ORDER);
 		return violations;
 	}
 
+	private static String messageOrDefault(MessageSourceResolvable resolvable) {
+		return (resolvable.getDefaultMessage() != null) ? resolvable.getDefaultMessage() : "invalid value";
+	}
+
 	private static String resolveParameterName(MethodParameter parameter) {
 		RequestHeader header = parameter.getParameterAnnotation(RequestHeader.class);
 		if (header != null) {
-			if (!header.value().isEmpty()) {
-				return header.value();
-			}
-			if (!header.name().isEmpty()) {
-				return header.name();
+			String name = firstNonEmpty(header.value(), header.name());
+			if (name != null) {
+				return name;
 			}
 		}
 		PathVariable pathVariable = parameter.getParameterAnnotation(PathVariable.class);
 		if (pathVariable != null) {
-			if (!pathVariable.value().isEmpty()) {
-				return pathVariable.value();
-			}
-			if (!pathVariable.name().isEmpty()) {
-				return pathVariable.name();
+			String name = firstNonEmpty(pathVariable.value(), pathVariable.name());
+			if (name != null) {
+				return name;
 			}
 		}
 		RequestParam requestParam = parameter.getParameterAnnotation(RequestParam.class);
 		if (requestParam != null) {
-			if (!requestParam.value().isEmpty()) {
-				return requestParam.value();
-			}
-			if (!requestParam.name().isEmpty()) {
-				return requestParam.name();
+			String name = firstNonEmpty(requestParam.value(), requestParam.name());
+			if (name != null) {
+				return name;
 			}
 		}
 		return (parameter.getParameterName() != null) ? parameter.getParameterName() : "parameter";
+	}
+
+	private static @Nullable String firstNonEmpty(String value, String name) {
+		if (!value.isEmpty()) {
+			return value;
+		}
+		if (!name.isEmpty()) {
+			return name;
+		}
+		return null;
 	}
 
 	private static String formatJacksonPath(List<JacksonException.Reference> path) {

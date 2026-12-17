@@ -13,6 +13,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
@@ -26,6 +27,8 @@ import org.springframework.stereotype.Component;
 public class PaymentOutcomeKafkaConsumer {
 
 	public static final String LISTENER_ID = "orderPaymentEventsListener";
+	public static final String MDC_ORDER_ID = "orderId";
+	public static final String MDC_EVENT_ID = "eventId";
 
 	private static final Logger log = LoggerFactory.getLogger(PaymentOutcomeKafkaConsumer.class);
 
@@ -65,9 +68,23 @@ public class PaymentOutcomeKafkaConsumer {
 		}
 
 		PaymentOutcomeCommand command = maybeCommand.orElseThrow();
-		PaymentOutcomeResult result;
+		String previousOrderId = MDC.get(MDC_ORDER_ID);
+		String previousEventId = MDC.get(MDC_EVENT_ID);
 		try {
-			result = paymentOutcomeHandler.handle(command);
+			MDC.put(MDC_ORDER_ID, command.orderId().toString());
+			MDC.put(MDC_EVENT_ID, command.eventId().toString());
+			PaymentOutcomeResult result = handleWithSanitizedErrors(command);
+			logResult(record, command, result);
+		}
+		finally {
+			restoreMdcKey(MDC_ORDER_ID, previousOrderId);
+			restoreMdcKey(MDC_EVENT_ID, previousEventId);
+		}
+	}
+
+	private PaymentOutcomeResult handleWithSanitizedErrors(PaymentOutcomeCommand command) {
+		try {
+			return paymentOutcomeHandler.handle(command);
 		}
 		catch (PaymentOutcomeProcessingException ex) {
 			throw ex;
@@ -87,7 +104,15 @@ public class PaymentOutcomeKafkaConsumer {
 		catch (RuntimeException ex) {
 			throw new PaymentOutcomeProcessingException("PAYMENT_OUTCOME_HANDLER_FAILURE");
 		}
-		logResult(record, command, result);
+	}
+
+	private static void restoreMdcKey(String key, String previousValue) {
+		if (previousValue != null) {
+			MDC.put(key, previousValue);
+		}
+		else {
+			MDC.remove(key);
+		}
 	}
 
 	private static void logResult(
@@ -101,11 +126,11 @@ public class PaymentOutcomeKafkaConsumer {
 					record.topic(), record.partition(), record.offset(), record.key(), command.eventId(), command.orderId(),
 					applied.outcome()
 			);
-			case PaymentOutcomeResult.SkippedDuplicateEvent ignored -> log.info(
+			case PaymentOutcomeResult.SkippedDuplicateEvent ignored -> log.debug(
 					"Payment event handled topic={} partition={} offset={} key={} eventId={} orderId={} handlingOutcome=SkippedDuplicateEvent",
 					record.topic(), record.partition(), record.offset(), record.key(), command.eventId(), command.orderId()
 			);
-			case PaymentOutcomeResult.SkippedSameOutcome skipped -> log.info(
+			case PaymentOutcomeResult.SkippedSameOutcome skipped -> log.warn(
 					"Payment event handled topic={} partition={} offset={} key={} eventId={} orderId={} handlingOutcome=SkippedSameOutcome paymentOutcome={}",
 					record.topic(), record.partition(), record.offset(), record.key(), command.eventId(), command.orderId(),
 					skipped.outcome()
