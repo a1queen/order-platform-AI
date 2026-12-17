@@ -82,8 +82,8 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 				try {
 					problem.setInstance(URI.create(requestUri));
 				}
-				catch (IllegalArgumentException ex) {
-					log.debug("Omitting malformed request URI from ProblemDetail instance: {}", requestUri, ex);
+				catch (IllegalArgumentException ignored) {
+					log.debug("Omitting malformed request URI from ProblemDetail instance");
 				}
 			}
 		}
