@@ -7,10 +7,8 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
@@ -22,21 +20,12 @@ import com.orderplatform.order_service.application.port.out.PaymentOutcomeTransa
 import com.orderplatform.order_service.infrastructure.persistence.JdbcPaymentOutcomeTransaction;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
-import org.apache.kafka.clients.admin.NewTopic;
-import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.clients.consumer.KafkaConsumer;
-import org.apache.kafka.clients.producer.KafkaProducer;
-import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.TopicPartition;
-import org.apache.kafka.common.TopicPartitionInfo;
-import org.apache.kafka.common.errors.TopicExistsException;
-import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.header.Header;
-import org.apache.kafka.common.serialization.ByteArrayDeserializer;
-import org.apache.kafka.common.serialization.ByteArraySerializer;
+import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -75,8 +64,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 })
 class PaymentOutcomeFeedbackLoopIT {
 
-	private static final String SOURCE_TOPIC = "payment.events";
-	private static final String DLT_TOPIC = "payment.events.dlt";
+	private static final String SOURCE_TOPIC = PaymentOutcomeKafkaTestSupport.SOURCE_TOPIC;
+	private static final String DLT_TOPIC = PaymentOutcomeKafkaTestSupport.DLT_TOPIC;
 	private static final String CONSUMER_GROUP = "order-payment-feedback-loop-it";
 	private static final int PARTITION_COUNT = 3;
 	private static final int PARTITION = 1;
@@ -126,7 +115,9 @@ class PaymentOutcomeFeedbackLoopIT {
 				.baseUrl("http://localhost:" + port)
 				.build();
 
-		ensureThreePartitionTopics();
+		PaymentOutcomeKafkaTestSupport.ensureTopicsWithPartitions(
+				kafkaContainer.getBootstrapServers(), PARTITION_COUNT, SOURCE_TOPIC, DLT_TOPIC
+		);
 		MessageListenerContainer listenerContainer = listenerRegistry.getListenerContainer(
 				PaymentOutcomeKafkaConsumer.LISTENER_ID
 		);
@@ -261,7 +252,7 @@ class PaymentOutcomeFeedbackLoopIT {
 		RecordMetadata invalidUtf8Delivery = sendInvalidUtf8Event(orderId, invalidUtf8EventId);
 		awaitSourceRecordConsumed(invalidUtf8Delivery);
 		ConsumerRecord<byte[], byte[]> invalidUtf8DltRecord = awaitDltRecord(invalidUtf8EventId);
-		assertThat(invalidUtf8DltRecord.key()).isEqualTo(utf8(orderId.toString()));
+		assertThat(invalidUtf8DltRecord.key()).isEqualTo(PaymentOutcomeKafkaTestSupport.utf8(orderId.toString()));
 		assertThat(invalidUtf8DltRecord.value()).containsExactly(INVALID_UTF8);
 		assertSafeDltHeaders(
 				invalidUtf8DltRecord,
@@ -285,45 +276,6 @@ class PaymentOutcomeFeedbackLoopIT {
 				.isSameAs(paymentOutcomeHandler);
 		assertThat(listenerContainer.getContainerProperties().getShutdownTimeout())
 				.isEqualTo(Duration.ofSeconds(25).toMillis());
-	}
-
-	private void ensureThreePartitionTopics() throws Exception {
-		try (AdminClient adminClient = AdminClient.create(Map.of(
-				AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, kafkaContainer.getBootstrapServers()
-		))) {
-			ensureThreePartitionTopic(adminClient, SOURCE_TOPIC);
-			ensureThreePartitionTopic(adminClient, DLT_TOPIC);
-		}
-	}
-
-	private static void ensureThreePartitionTopic(AdminClient adminClient, String topic) throws Exception {
-		if (!adminClient.listTopics().names().get(10, TimeUnit.SECONDS).contains(topic)) {
-			try {
-				adminClient.createTopics(List.of(new NewTopic(topic, PARTITION_COUNT, (short) 1)))
-						.all().get(10, TimeUnit.SECONDS);
-			}
-			catch (ExecutionException ex) {
-				if (!(ex.getCause() instanceof TopicExistsException)) {
-					throw ex;
-				}
-			}
-		}
-		long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-		while (System.nanoTime() < deadline) {
-			try {
-				List<TopicPartitionInfo> partitions = adminClient.describeTopics(List.of(topic))
-						.allTopicNames().get(2, TimeUnit.SECONDS).get(topic).partitions();
-				assertThat(partitions).as("partitions for %s", topic).hasSize(PARTITION_COUNT);
-				return;
-			}
-			catch (ExecutionException ex) {
-				if (!(ex.getCause() instanceof UnknownTopicOrPartitionException)) {
-					throw ex;
-				}
-				Thread.sleep(100);
-			}
-		}
-		throw new AssertionError("Topic metadata did not become available for " + topic);
 	}
 
 	private UUID createOrder(String currency, String amount) throws Exception {
@@ -367,29 +319,24 @@ class PaymentOutcomeFeedbackLoopIT {
 		ProducerRecord<Object, Object> record = new ProducerRecord<>(
 				SOURCE_TOPIC, PARTITION, orderId.toString(), payload
 		);
-		record.headers().add(PaymentOutcomeEventV1Validator.HEADER_EVENT_ID, utf8(eventId.toString()));
-		record.headers().add(PaymentOutcomeEventV1Validator.HEADER_EVENT_TYPE, utf8(eventType));
-		record.headers().add(PaymentOutcomeEventV1Validator.HEADER_SCHEMA_VERSION, utf8("1"));
-		record.headers().add("sensitive-test-header", utf8(RAW_HEADER_SECRET));
+		PaymentOutcomeKafkaTestSupport.addRequiredHeaders(record.headers(), eventId.toString(), eventType);
+		record.headers().add("sensitive-test-header", PaymentOutcomeKafkaTestSupport.utf8(RAW_HEADER_SECRET));
 		return kafkaTemplate.send(record).get(10, TimeUnit.SECONDS).getRecordMetadata();
 	}
 
 	private RecordMetadata sendInvalidUtf8Event(UUID orderId, UUID eventId) throws Exception {
-		Properties producerProperties = new Properties();
-		producerProperties.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, kafkaContainer.getBootstrapServers());
-		producerProperties.put(ProducerConfig.ACKS_CONFIG, "all");
-		try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(
-				producerProperties, new ByteArraySerializer(), new ByteArraySerializer()
-		)) {
-			ProducerRecord<byte[], byte[]> record = new ProducerRecord<>(
-					SOURCE_TOPIC, PARTITION, utf8(orderId.toString()), INVALID_UTF8
-			);
-			record.headers().add(PaymentOutcomeEventV1Validator.HEADER_EVENT_ID, utf8(eventId.toString()));
-			record.headers().add(PaymentOutcomeEventV1Validator.HEADER_EVENT_TYPE, utf8("payment.succeeded"));
-			record.headers().add(PaymentOutcomeEventV1Validator.HEADER_SCHEMA_VERSION, utf8("1"));
-			record.headers().add("sensitive-test-header", utf8(RAW_HEADER_SECRET));
-			return producer.send(record).get(10, TimeUnit.SECONDS);
-		}
+		RecordHeaders headers = PaymentOutcomeKafkaTestSupport.addRequiredHeaders(
+				new RecordHeaders(), eventId.toString(), "payment.succeeded"
+		);
+		headers.add("sensitive-test-header", PaymentOutcomeKafkaTestSupport.utf8(RAW_HEADER_SECRET));
+		return PaymentOutcomeKafkaTestSupport.sendRawBytes(
+				kafkaContainer.getBootstrapServers(),
+				SOURCE_TOPIC,
+				PARTITION,
+				PaymentOutcomeKafkaTestSupport.utf8(orderId.toString()),
+				INVALID_UTF8,
+				headers
+		);
 	}
 
 	private void awaitSourceRecordConsumed(RecordMetadata metadata) throws Exception {
@@ -416,35 +363,21 @@ class PaymentOutcomeFeedbackLoopIT {
 			String originalPayload
 	) throws Exception {
 		ConsumerRecord<byte[], byte[]> record = awaitDltRecord(eventId);
-		assertThat(record.key()).isEqualTo(utf8(findOrderIdFromPayload(originalPayload)));
+		assertThat(record.key()).isEqualTo(PaymentOutcomeKafkaTestSupport.utf8(findOrderIdFromPayload(originalPayload)));
 		assertThat(record.partition()).isEqualTo(PARTITION);
 		assertThat(new String(record.value(), StandardCharsets.UTF_8)).isEqualTo(originalPayload);
 		assertSafeDltHeaders(record, eventId, eventType, expectedErrorCode, originalPayload);
 	}
 
-	private ConsumerRecord<byte[], byte[]> awaitDltRecord(UUID eventId) throws Exception {
-		Properties consumerProperties = new Properties();
-		consumerProperties.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, kafkaContainer.getBootstrapServers());
-		consumerProperties.put(ConsumerConfig.GROUP_ID_CONFIG, "payment-feedback-dlt-it-" + UUID.randomUUID());
-		consumerProperties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
-		consumerProperties.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
-		try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(
-				consumerProperties, new ByteArrayDeserializer(), new ByteArrayDeserializer()
-		)) {
-			TopicPartition dltPartition = new TopicPartition(DLT_TOPIC, PARTITION);
-			consumer.assign(List.of(dltPartition));
-			consumer.seekToBeginning(List.of(dltPartition));
-			long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
-			while (System.nanoTime() < deadline) {
-				for (ConsumerRecord<byte[], byte[]> record : consumer.poll(Duration.ofMillis(250))) {
-					Header header = record.headers().lastHeader(PaymentOutcomeEventV1Validator.HEADER_EVENT_ID);
-					if (header != null && eventId.toString().equals(new String(header.value(), StandardCharsets.UTF_8))) {
-						return record;
-					}
-				}
-			}
-		}
-		throw new AssertionError("Expected payment outcome DLT record not found for event " + eventId);
+	private ConsumerRecord<byte[], byte[]> awaitDltRecord(UUID eventId) {
+		return PaymentOutcomeKafkaTestSupport.awaitDltRecord(
+				kafkaContainer.getBootstrapServers(),
+				DLT_TOPIC,
+				PARTITION,
+				"payment-feedback-dlt-it-",
+				eventId.toString(),
+				Duration.ofSeconds(15)
+		);
 	}
 
 	private static void assertSafeDltHeaders(
@@ -517,32 +450,22 @@ class PaymentOutcomeFeedbackLoopIT {
 			String currency,
 			String outcomeFields
 	) {
-		return """
-				{
-				  "eventId": "%s",
-				  "eventType": "%s",
-				  "schemaVersion": 1,
-				  "occurredAt": "2026-07-14T12:34:56.123456Z",
-				  "aggregateId": "%s",
-				  "payload": {
-				    "paymentId": "%s",
-				    "orderId": "%s",
-				    "amount": "%s",
-				    "currency": "%s",
-				    "provider": "TEST_PROVIDER",
-				    %s
-				    "status": "%s"
-				  }
-				}
-				""".formatted(eventId, eventType, orderId, UUID.randomUUID(), orderId, amount, currency, outcomeFields, status);
+		return PaymentOutcomeKafkaTestSupport.paymentOutcomePayload(
+				eventId.toString(),
+				orderId.toString(),
+				UUID.randomUUID().toString(),
+				eventType,
+				status,
+				"2026-07-14T12:34:56.123456Z",
+				amount,
+				currency,
+				"TEST_PROVIDER",
+				outcomeFields
+		);
 	}
 
 	private static String findOrderIdFromPayload(String payload) throws Exception {
 		return JsonMapper.builder().build().readTree(payload).get("payload").get("orderId").asString();
-	}
-
-	private static byte[] utf8(String value) {
-		return value.getBytes(StandardCharsets.UTF_8);
 	}
 
 	private static void awaitCondition(CheckedCondition condition, Duration timeout, String description) throws Exception {
