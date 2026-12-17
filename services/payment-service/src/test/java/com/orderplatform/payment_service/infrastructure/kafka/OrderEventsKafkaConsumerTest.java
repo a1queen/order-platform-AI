@@ -6,6 +6,10 @@ import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.orderplatform.payment_service.application.port.in.PaymentProcessingOutcome;
 import com.orderplatform.payment_service.application.port.in.ProcessOrderCreatedPaymentCommand;
 import com.orderplatform.payment_service.application.port.in.ProcessOrderCreatedPaymentUseCase;
@@ -23,11 +27,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -179,6 +186,61 @@ class OrderEventsKafkaConsumerTest {
 		}
 		finally {
 			MDC.remove("traceId");
+		}
+	}
+
+	@Test
+	void registersConsumerBeanByDefaultAndWhenEnabledAndOmitsWhenDisabled() {
+		ApplicationContextRunner contextRunner = new ApplicationContextRunner()
+				.withUserConfiguration(OrderEventsKafkaConsumer.class)
+				.withBean(
+						OrderCreatedEventV1ContractValidator.class,
+						() -> mock(OrderCreatedEventV1ContractValidator.class)
+				)
+				.withBean(
+						ProcessOrderCreatedPaymentUseCase.class,
+						() -> mock(ProcessOrderCreatedPaymentUseCase.class)
+				);
+
+		contextRunner.run(context -> assertThat(context).hasSingleBean(OrderEventsKafkaConsumer.class));
+
+		contextRunner
+				.withPropertyValues("payment.kafka.consumer.enabled=true")
+				.run(context -> assertThat(context).hasSingleBean(OrderEventsKafkaConsumer.class));
+
+		contextRunner
+				.withPropertyValues("payment.kafka.consumer.enabled=false")
+				.run(context -> assertThat(context).doesNotHaveBean(OrderEventsKafkaConsumer.class));
+	}
+
+	@Test
+	void skipsUnknownEventTypeWithoutLoggingRawRecordKey() {
+		String sentinelKey = "untrusted-key-sentinel-98765";
+		ConsumerRecord<String, String> record = recordWithHeaders(sentinelKey, null, "order.cancelled");
+		when(contractValidator.validateAndMap(record.key(), record.headers(), record.value()))
+				.thenReturn(Optional.empty());
+
+		Logger logger = (Logger) LoggerFactory.getLogger(OrderEventsKafkaConsumer.class);
+		Level previousLevel = logger.getLevel();
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		logger.addAppender(appender);
+		logger.setLevel(Level.DEBUG);
+		try {
+			consumer.onOrderEvent(record);
+
+			verifyNoInteractions(processOrderCreatedPaymentUseCase);
+			assertThat(appender.list).hasSize(1);
+			ILoggingEvent event = appender.list.get(0);
+			assertThat(event.getLevel()).isEqualTo(Level.DEBUG);
+			assertThat(event.getFormattedMessage())
+					.contains("topic=order.events", "partition=0", "offset=42")
+					.doesNotContain(sentinelKey, "key=");
+		}
+		finally {
+			logger.detachAppender(appender);
+			appender.stop();
+			logger.setLevel(previousLevel);
 		}
 	}
 

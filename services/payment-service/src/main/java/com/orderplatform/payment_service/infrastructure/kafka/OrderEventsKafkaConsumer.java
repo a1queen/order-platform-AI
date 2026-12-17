@@ -10,6 +10,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
@@ -21,6 +22,12 @@ import org.springframework.stereotype.Component;
  * outside any open database transaction.
  */
 @Component
+@ConditionalOnProperty(
+		prefix = "payment.kafka.consumer",
+		name = "enabled",
+		havingValue = "true",
+		matchIfMissing = true
+)
 public class OrderEventsKafkaConsumer {
 
 	public static final String LISTENER_ID = "paymentOrderEventsListener";
@@ -60,11 +67,10 @@ public class OrderEventsKafkaConsumer {
 		);
 		if (maybeCommand.isEmpty()) {
 			log.debug(
-					"Skipping unrelated event type on topic={} partition={} offset={} key={}",
+					"Skipping unrelated event type on topic={} partition={} offset={}",
 					record.topic(),
 					record.partition(),
-					record.offset(),
-					record.key()
+					record.offset()
 			);
 			return;
 		}

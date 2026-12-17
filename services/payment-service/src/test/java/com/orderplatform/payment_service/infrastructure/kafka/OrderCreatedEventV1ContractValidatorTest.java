@@ -304,6 +304,48 @@ class OrderCreatedEventV1ContractValidatorTest {
 				.hasMessageContaining("ISO-4217");
 	}
 
+	@Test
+	void doesNotEchoRawUntrustedHeaderOrSchemaValidationValuesInExceptionMessages() {
+		String headerSentinel = "v99-untrusted-header-sentinel";
+		Headers badSchemaHeaders = validHeaders(FIXTURE_EVENT_ID, "order.created", headerSentinel);
+
+		assertThatThrownBy(() -> validator.validateAndMap(FIXTURE_ORDER_ID, badSchemaHeaders, VALID_FIXTURE_JSON))
+				.isInstanceOf(InboundEventContractException.class)
+				.satisfies(ex -> assertThat(ex.getMessage())
+						.contains("schema-version")
+						.doesNotContain(headerSentinel));
+
+		String statusSentinel = "UNTRUSTED_STATUS_SENTINEL";
+		String amountSentinel = "UNTRUSTED_AMOUNT_SENTINEL";
+		String eventTypeSentinel = "UNTRUSTED_EVENT_TYPE_SENTINEL";
+		ObjectNode invalidValues = (ObjectNode) jsonMapper.readTree(VALID_FIXTURE_JSON);
+		invalidValues.put("eventType", eventTypeSentinel);
+		((ObjectNode) invalidValues.get("payload")).put("status", statusSentinel);
+		((ObjectNode) invalidValues.get("payload")).put("totalAmount", amountSentinel);
+		String invalidValuesJson = jsonMapper.writeValueAsString(invalidValues);
+		Headers validHeaders = validHeaders(FIXTURE_EVENT_ID, "order.created", "1");
+
+		assertThatThrownBy(() -> validator.validateAndMap(FIXTURE_ORDER_ID, validHeaders, invalidValuesJson))
+				.isInstanceOf(InboundEventContractException.class)
+				.satisfies(ex -> assertThat(ex.getMessage())
+						.startsWith("JSON Schema validation failed:")
+						.contains("/eventType: const", "/payload/status: const", "/payload/totalAmount: pattern")
+						.doesNotContain(statusSentinel, amountSentinel, eventTypeSentinel));
+
+		String extraKeySentinel = "untrusted_extra_key_sentinel";
+		String extraValSentinel = "untrusted_extra_val_sentinel";
+		ObjectNode extraProperty = (ObjectNode) jsonMapper.readTree(VALID_FIXTURE_JSON);
+		((ObjectNode) extraProperty.get("payload")).put(extraKeySentinel, extraValSentinel);
+		String extraPropertyJson = jsonMapper.writeValueAsString(extraProperty);
+
+		assertThatThrownBy(() -> validator.validateAndMap(FIXTURE_ORDER_ID, validHeaders, extraPropertyJson))
+				.isInstanceOf(InboundEventContractException.class)
+				.satisfies(ex -> assertThat(ex.getMessage())
+						.startsWith("JSON Schema validation failed:")
+						.contains("/payload: additionalProperties")
+						.doesNotContain(extraKeySentinel, extraValSentinel));
+	}
+
 	private static Headers validHeaders(String eventId, String eventType, String schemaVersion) {
 		RecordHeaders headers = new RecordHeaders();
 		headers.add(OrderCreatedEventV1ContractValidator.HEADER_EVENT_ID, eventId.getBytes(StandardCharsets.UTF_8));
