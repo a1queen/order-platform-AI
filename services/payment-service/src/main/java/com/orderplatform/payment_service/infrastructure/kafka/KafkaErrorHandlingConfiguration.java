@@ -1,5 +1,6 @@
 package com.orderplatform.payment_service.infrastructure.kafka;
 
+import java.util.List;
 import java.util.Map;
 
 import com.orderplatform.payment_service.domain.PaymentDomainValidationException;
@@ -7,7 +8,10 @@ import com.orderplatform.payment_service.domain.PermanentPaymentException;
 import com.orderplatform.payment_service.domain.UnsupportedCurrencyException;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.SerializationException;
+import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -22,8 +26,10 @@ import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.support.ExponentialBackOffWithMaxRetries;
+import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.kafka.support.serializer.DelegatingByTypeSerializer;
 import org.springframework.kafka.support.serializer.DeserializationException;
+import org.springframework.kafka.support.serializer.SerializationUtils;
 
 /**
  * Configures Spring Kafka error handling, bounded exponential-backoff retries, listener graceful shutdown timeout,
@@ -37,6 +43,16 @@ import org.springframework.kafka.support.serializer.DeserializationException;
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(KafkaErrorHandlingProperties.class)
 public class KafkaErrorHandlingConfiguration {
+
+	/** Headers that may carry raw exception text or serialized poison-pill exceptions; never forwarded to the DLT. */
+	static final List<String> RAW_EXCEPTION_HEADERS = List.of(
+			KafkaHeaders.DLT_EXCEPTION_MESSAGE,
+			KafkaHeaders.DLT_EXCEPTION_STACKTRACE,
+			KafkaHeaders.DLT_KEY_EXCEPTION_MESSAGE,
+			KafkaHeaders.DLT_KEY_EXCEPTION_STACKTRACE,
+			SerializationUtils.VALUE_DESERIALIZER_EXCEPTION_HEADER,
+			SerializationUtils.KEY_DESERIALIZER_EXCEPTION_HEADER
+	);
 
 	@Bean
 	DefaultKafkaProducerFactoryCustomizer dltProducerFactoryCustomizer() {
@@ -78,10 +94,36 @@ public class KafkaErrorHandlingConfiguration {
 			KafkaTemplate<Object, Object> kafkaTemplate,
 			KafkaErrorHandlingProperties properties
 	) {
-		return new DeadLetterPublishingRecoverer(
+		DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(
 				kafkaTemplate,
 				(record, ex) -> resolveDltDestination(properties.dltTopic(), record)
+		) {
+			@Override
+			protected ProducerRecord<Object, Object> createProducerRecord(
+					ConsumerRecord<?, ?> record,
+					TopicPartition topicPartition,
+					Headers headers,
+					byte[] key,
+					byte[] value
+			) {
+				if (headers != null) {
+					for (String rawHeader : RAW_EXCEPTION_HEADERS) {
+						headers.remove(rawHeader);
+					}
+				}
+				return super.createProducerRecord(record, topicPartition, headers, key, value);
+			}
+		};
+		// excludeHeader() drops the headers Spring Kafka adds itself; createProducerRecord() above additionally drops
+		// spoofed or inherited copies already present on the inbound record (defence in depth).
+		recoverer.setFailIfSendResultIsError(true);
+		recoverer.setLogRecoveryRecord(false);
+		recoverer.setRetainExceptionHeader(false);
+		recoverer.excludeHeader(
+				DeadLetterPublishingRecoverer.HeaderNames.HeadersToAdd.EX_MSG,
+				DeadLetterPublishingRecoverer.HeaderNames.HeadersToAdd.EX_STACKTRACE
 		);
+		return recoverer;
 	}
 
 	@Bean
@@ -97,7 +139,8 @@ public class KafkaErrorHandlingConfiguration {
 				PaymentDomainValidationException.class,
 				UnsupportedCurrencyException.class,
 				PermanentPaymentException.class,
-				DeserializationException.class
+				DeserializationException.class,
+				SerializationException.class
 		);
 		return errorHandler;
 	}

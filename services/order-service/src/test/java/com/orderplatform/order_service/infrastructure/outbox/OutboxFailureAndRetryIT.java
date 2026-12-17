@@ -12,7 +12,6 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import com.orderplatform.order_service.TestcontainersConfiguration;
-import com.orderplatform.order_service.api.OrderController;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -23,10 +22,8 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
-import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.client.RestTestClient;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -35,10 +32,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Import({TestcontainersConfiguration.class, OutboxFailureAndRetryIT.TestConfig.class})
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class OutboxFailureAndRetryIT {
-
-	private static final String ORDERS_PATH = "/api/v1/orders";
-	private static final String CUSTOMER_ID = "11111111-1111-1111-1111-111111111111";
-	private static final String PRODUCT_A = "22222222-2222-2222-2222-222222222222";
 
 	private final JsonMapper jsonMapper = JsonMapper.builder().build();
 
@@ -77,7 +70,7 @@ class OutboxFailureAndRetryIT {
 		testSender.failWith(new IllegalStateException("Kafka broker cluster unavailable"));
 
 		String idempotencyKey = "idem-fail-" + UUID.randomUUID();
-		UUID orderId = postOrder(idempotencyKey);
+		UUID orderId = OutboxTestSupport.postSingleItemOrder(restClient, jsonMapper, idempotencyKey);
 
 		// Order is successfully stored in CREATED status
 		Map<String, Object> orderRow = jdbcClient.sql("SELECT status FROM orders WHERE id = ?")
@@ -126,7 +119,7 @@ class OutboxFailureAndRetryIT {
 		testSender.failWith(new RuntimeException("Transient Kafka transport error"));
 
 		String idempotencyKey = "idem-backoff-" + UUID.randomUUID();
-		UUID orderId = postOrder(idempotencyKey);
+		UUID orderId = OutboxTestSupport.postSingleItemOrder(restClient, jsonMapper, idempotencyKey);
 
 		UUID eventId = jdbcClient.sql("SELECT id FROM outbox_events WHERE aggregate_id = ?")
 				.param(orderId)
@@ -200,7 +193,7 @@ class OutboxFailureAndRetryIT {
 		testSender.failWith(new RuntimeException(longDetail));
 
 		String idempotencyKey = "idem-trunc-" + UUID.randomUUID();
-		UUID orderId = postOrder(idempotencyKey);
+		UUID orderId = OutboxTestSupport.postSingleItemOrder(restClient, jsonMapper, idempotencyKey);
 
 		OutboxPoller.PollResult result = outboxPoller.pollOnce();
 		assertThat(result).isEqualTo(new OutboxPoller.PollResult(1, 0, 1, 0, 0));
@@ -225,7 +218,7 @@ class OutboxFailureAndRetryIT {
 		testSender.failWith(new IllegalStateException("Permanent broker rejection"));
 
 		String idempotencyKey = "idem-terminal-" + UUID.randomUUID();
-		UUID orderId = postOrder(idempotencyKey);
+		UUID orderId = OutboxTestSupport.postSingleItemOrder(restClient, jsonMapper, idempotencyKey);
 
 		UUID eventId = jdbcClient.sql("SELECT id FROM outbox_events WHERE aggregate_id = ?")
 				.param(orderId)
@@ -268,31 +261,6 @@ class OutboxFailureAndRetryIT {
 		testClock.advance(Duration.ofDays(30));
 		assertThat(outboxPoller.pollOnce()).isEqualTo(OutboxPoller.PollResult.EMPTY);
 		assertThat(queryStatus(eventId)).isEqualTo("FAILED");
-	}
-
-	private UUID postOrder(String idempotencyKey) {
-		String requestBody = """
-				{
-				  "customerId": "%s",
-				  "currency": "EUR",
-				  "items": [
-				    { "productId": "%s", "quantity": 1, "unitPrice": "10.0000" }
-				  ]
-				}
-				""".formatted(CUSTOMER_ID, PRODUCT_A);
-
-		var response = restClient.post()
-				.uri(ORDERS_PATH)
-				.header(OrderController.IDEMPOTENCY_KEY_HEADER, idempotencyKey)
-				.contentType(MediaType.APPLICATION_JSON)
-				.body(requestBody)
-				.exchange()
-				.expectStatus().isCreated()
-				.expectBody(String.class)
-				.returnResult();
-
-		JsonNode json = jsonMapper.readTree(response.getResponseBody());
-		return UUID.fromString(json.get("id").asString());
 	}
 
 	private Instant queryNextAttemptAt(UUID eventId) {

@@ -24,9 +24,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PaymentOutcomeEventV1ValidatorTest {
 
-	private static final String EVENT_ID = "10000000-0000-4000-8000-000000000001";
-	private static final String ORDER_ID = "99999999-8888-7777-6666-555555555555";
-	private static final String PAYMENT_ID = "20000000-0000-4000-8000-000000000001";
+	private static final String EVENT_ID = PaymentOutcomeKafkaTestSupport.DEFAULT_EVENT_ID;
+	private static final String ORDER_ID = PaymentOutcomeKafkaTestSupport.DEFAULT_ORDER_ID;
+	private static final String PAYMENT_ID = PaymentOutcomeKafkaTestSupport.DEFAULT_PAYMENT_ID;
 	private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
 
 	private final PaymentOutcomeEventV1Validator validator = new PaymentOutcomeEventV1Validator();
@@ -56,7 +56,7 @@ class PaymentOutcomeEventV1ValidatorTest {
 	void skipsUnknownSingleTrimmedTypeWithoutParsingPayloadOrCheckingOtherHeaders() {
 		RecordHeaders headers = new RecordHeaders();
 		headers.add(PaymentOutcomeEventV1Validator.HEADER_EVENT_TYPE,
-				"payment.refunded".getBytes(StandardCharsets.UTF_8));
+				PaymentOutcomeKafkaTestSupport.utf8("payment.refunded"));
 
 		assertThat(validate("not-json", null, headers)).isEmpty();
 	}
@@ -65,7 +65,7 @@ class PaymentOutcomeEventV1ValidatorTest {
 	void rejectsDuplicateRequiredHeaders() {
 		RecordHeaders headers = headers(EVENT_ID, "payment.succeeded", "1");
 		headers.add(PaymentOutcomeEventV1Validator.HEADER_EVENT_TYPE,
-				"payment.succeeded".getBytes(StandardCharsets.UTF_8));
+				PaymentOutcomeKafkaTestSupport.utf8("payment.succeeded"));
 
 		assertSafeFailure(() -> validate(validJson(), ORDER_ID, headers), "HEADER_COUNT_EVENT-TYPE");
 	}
@@ -73,9 +73,9 @@ class PaymentOutcomeEventV1ValidatorTest {
 	@Test
 	void rejectsInvalidUtf8HeaderWithoutRetainingDecoderCause() {
 		RecordHeaders headers = new RecordHeaders();
-		headers.add(PaymentOutcomeEventV1Validator.HEADER_EVENT_ID, EVENT_ID.getBytes(StandardCharsets.UTF_8));
+		headers.add(PaymentOutcomeEventV1Validator.HEADER_EVENT_ID, PaymentOutcomeKafkaTestSupport.utf8(EVENT_ID));
 		headers.add(PaymentOutcomeEventV1Validator.HEADER_EVENT_TYPE, new byte[] {(byte) 0xc3, 0x28});
-		headers.add(PaymentOutcomeEventV1Validator.HEADER_SCHEMA_VERSION, "1".getBytes(StandardCharsets.UTF_8));
+		headers.add(PaymentOutcomeEventV1Validator.HEADER_SCHEMA_VERSION, PaymentOutcomeKafkaTestSupport.utf8("1"));
 
 		assertSafeFailure(() -> validate(validJson(), ORDER_ID, headers), "HEADER_UTF8_EVENT-TYPE");
 	}
@@ -163,32 +163,21 @@ class PaymentOutcomeEventV1ValidatorTest {
 	}
 
 	private static RecordHeaders headers(String eventId, String eventType, String schemaVersion) {
-		RecordHeaders headers = new RecordHeaders();
-		headers.add(PaymentOutcomeEventV1Validator.HEADER_EVENT_ID, eventId.getBytes(StandardCharsets.UTF_8));
-		headers.add(PaymentOutcomeEventV1Validator.HEADER_EVENT_TYPE, eventType.getBytes(StandardCharsets.UTF_8));
-		headers.add(PaymentOutcomeEventV1Validator.HEADER_SCHEMA_VERSION, schemaVersion.getBytes(StandardCharsets.UTF_8));
-		return headers;
+		return PaymentOutcomeKafkaTestSupport.addRequiredHeaders(
+				new RecordHeaders(), eventId, eventType, schemaVersion
+		);
 	}
 
 	private static String validJson() {
-		return """
-				{
-				  "eventId": "%s",
-				  "eventType": "payment.succeeded",
-				  "schemaVersion": 1,
-				  "occurredAt": "2026-05-01T12:35:01.654321Z",
-				  "aggregateId": "%s",
-				  "payload": {
-				    "paymentId": "%s",
-				    "orderId": "%s",
-				    "amount": "149.9900",
-				    "currency": "PLN",
-				    "provider": "BLIK",
-				    "providerReference": "provider-reference",
-				    "status": "SUCCEEDED"
-				  }
-				}
-				""".formatted(EVENT_ID, ORDER_ID, PAYMENT_ID, ORDER_ID);
+		return PaymentOutcomeKafkaTestSupport.paymentOutcomePayload(
+				EVENT_ID,
+				ORDER_ID,
+				PAYMENT_ID,
+				"payment.succeeded",
+				"SUCCEEDED",
+				"149.9900",
+				"\"providerReference\": \"provider-reference\","
+		);
 	}
 
 	private static void assertSafeFailure(Runnable action, String expectedCode, String... forbiddenText) {

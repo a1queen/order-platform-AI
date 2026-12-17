@@ -45,6 +45,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.kafka.support.serializer.DeserializationException;
+import org.springframework.kafka.support.serializer.SerializationUtils;
 import org.springframework.kafka.test.utils.ContainerTestUtils;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -455,6 +456,17 @@ class OrderEventsDltIT {
 				.as("Expected DLT exception FQCN '%s' in fqcn='%s' or causeFqcn='%s'",
 						expectedExceptionFqcn, actualFqcn, actualCauseFqcn)
 				.isTrue();
+
+		for (String rawHeader : new String[] {
+				KafkaHeaders.DLT_EXCEPTION_MESSAGE,
+				KafkaHeaders.DLT_EXCEPTION_STACKTRACE,
+				KafkaHeaders.DLT_KEY_EXCEPTION_MESSAGE,
+				KafkaHeaders.DLT_KEY_EXCEPTION_STACKTRACE,
+				SerializationUtils.VALUE_DESERIALIZER_EXCEPTION_HEADER,
+				SerializationUtils.KEY_DESERIALIZER_EXCEPTION_HEADER
+		}) {
+			assertThat(dltRecord.headers().headers(rawHeader)).as("raw header %s must be absent", rawHeader).isEmpty();
+		}
 	}
 
 	private long countRows(String tableName) {

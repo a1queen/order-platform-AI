@@ -1,21 +1,14 @@
 package com.orderplatform.order_service.infrastructure.outbox;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import com.orderplatform.order_service.TestcontainersConfiguration;
 import com.orderplatform.order_service.api.OrderController;
-import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.clients.consumer.ConsumerRecords;
-import org.apache.kafka.clients.consumer.KafkaConsumer;
-import org.apache.kafka.common.header.Header;
-import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -41,9 +34,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 class OutboxPublisherIT {
 
 	private static final String TOPIC = "order.events.e2e";
-	private static final String ORDERS_PATH = "/api/v1/orders";
-	private static final String CUSTOMER_ID = "11111111-1111-1111-1111-111111111111";
-	private static final String PRODUCT_A = "22222222-2222-2222-2222-222222222222";
 	private static final String PRODUCT_B = "33333333-3333-3333-3333-333333333333";
 
 	private final JsonMapper jsonMapper = JsonMapper.builder().build();
@@ -82,10 +72,10 @@ class OutboxPublisherIT {
 				    { "productId": "%s", "quantity": 1, "unitPrice": "4.9999" }
 				  ]
 				}
-				""".formatted(CUSTOMER_ID, PRODUCT_A, PRODUCT_B);
+				""".formatted(OutboxTestSupport.CUSTOMER_ID, OutboxTestSupport.PRODUCT_A, PRODUCT_B);
 
 		var createResponse = restClient.post()
-				.uri(ORDERS_PATH)
+				.uri(OutboxTestSupport.ORDERS_PATH)
 				.header(OrderController.IDEMPOTENCY_KEY_HEADER, idempotencyKey)
 				.contentType(MediaType.APPLICATION_JSON)
 				.body(requestBody)
@@ -100,7 +90,7 @@ class OutboxPublisherIT {
 
 		// Replay (200) and conflict (409) before polling must not enqueue additional events
 		restClient.post()
-				.uri(ORDERS_PATH)
+				.uri(OutboxTestSupport.ORDERS_PATH)
 				.header(OrderController.IDEMPOTENCY_KEY_HEADER, idempotencyKey)
 				.contentType(MediaType.APPLICATION_JSON)
 				.body(requestBody)
@@ -115,10 +105,10 @@ class OutboxPublisherIT {
 				    { "productId": "%s", "quantity": 5, "unitPrice": 10.00 }
 				  ]
 				}
-				""".formatted(CUSTOMER_ID, PRODUCT_A);
+				""".formatted(OutboxTestSupport.CUSTOMER_ID, OutboxTestSupport.PRODUCT_A);
 
 		restClient.post()
-				.uri(ORDERS_PATH)
+				.uri(OutboxTestSupport.ORDERS_PATH)
 				.header(OrderController.IDEMPOTENCY_KEY_HEADER, idempotencyKey)
 				.contentType(MediaType.APPLICATION_JSON)
 				.body(conflictingBody)
@@ -151,15 +141,26 @@ class OutboxPublisherIT {
 		assertThat(publishedRow.get("published_at")).isNotNull();
 		assertThat(publishedRow.get("last_error")).isNull();
 
-		List<ConsumerRecord<String, String>> records = consumeRecords(1, Duration.ofSeconds(15));
+		// Poll one extra short window to verify no unexpected duplicate records arrive
+		List<ConsumerRecord<String, String>> records = OutboxTestSupport.consumeRecords(
+				kafkaContainer.getBootstrapServers(),
+				TOPIC,
+				"outbox-publisher-it-",
+				1,
+				Duration.ofSeconds(15),
+				Duration.ofMillis(300)
+		);
 		assertThat(records).hasSize(1);
 
 		ConsumerRecord<String, String> record = records.getFirst();
 		assertThat(record.topic()).isEqualTo(TOPIC);
 		assertThat(record.key()).isEqualTo(orderId.toString());
-		assertThat(headerValue(record, KafkaOutboxEventSender.HEADER_EVENT_ID)).isEqualTo(outboxEventId.toString());
-		assertThat(headerValue(record, KafkaOutboxEventSender.HEADER_EVENT_TYPE)).isEqualTo("order.created");
-		assertThat(headerValue(record, KafkaOutboxEventSender.HEADER_SCHEMA_VERSION)).isEqualTo("1");
+		assertThat(OutboxTestSupport.headerValue(record, KafkaOutboxEventSender.HEADER_EVENT_ID))
+				.isEqualTo(outboxEventId.toString());
+		assertThat(OutboxTestSupport.headerValue(record, KafkaOutboxEventSender.HEADER_EVENT_TYPE))
+				.isEqualTo("order.created");
+		assertThat(OutboxTestSupport.headerValue(record, KafkaOutboxEventSender.HEADER_SCHEMA_VERSION))
+				.isEqualTo("1");
 
 		OutboxEventJsonSerializerTest.assertConformsToOrderCreatedV1Schema(record.value());
 
@@ -174,42 +175,11 @@ class OutboxPublisherIT {
 
 		JsonNode payload = envelope.get("payload");
 		assertThat(payload.get("orderId").asString()).isEqualTo(orderId.toString());
-		assertThat(payload.get("customerId").asString()).isEqualTo(CUSTOMER_ID);
+		assertThat(payload.get("customerId").asString()).isEqualTo(OutboxTestSupport.CUSTOMER_ID);
 		assertThat(payload.get("currency").asString()).isEqualTo("EUR");
 		assertThat(payload.get("totalAmount").asString()).isEqualTo("29.9999");
 		assertThat(payload.get("status").asString()).isEqualTo("CREATED");
 		assertThat(payload.get("items").size()).isEqualTo(2);
-	}
-
-	private List<ConsumerRecord<String, String>> consumeRecords(int expectedCount, Duration timeout) {
-		Map<String, Object> props = Map.of(
-				ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, kafkaContainer.getBootstrapServers(),
-				ConsumerConfig.GROUP_ID_CONFIG, "outbox-publisher-it-" + UUID.randomUUID(),
-				ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest",
-				ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false",
-				ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName(),
-				ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName()
-		);
-
-		List<ConsumerRecord<String, String>> collected = new ArrayList<>();
-		try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(props)) {
-			consumer.subscribe(List.of(TOPIC));
-			Instant deadline = Instant.now().plus(timeout);
-			while (Instant.now().isBefore(deadline) && collected.size() < expectedCount) {
-				ConsumerRecords<String, String> polled = consumer.poll(Duration.ofMillis(250));
-				polled.forEach(collected::add);
-			}
-			// Poll one extra short window to verify no unexpected duplicate records arrive
-			ConsumerRecords<String, String> extra = consumer.poll(Duration.ofMillis(300));
-			extra.forEach(collected::add);
-		}
-		return collected;
-	}
-
-	private static String headerValue(ConsumerRecord<String, String> record, String headerName) {
-		Header header = record.headers().lastHeader(headerName);
-		assertThat(header).as("Expected Kafka header '%s'", headerName).isNotNull();
-		return new String(header.value(), StandardCharsets.UTF_8);
 	}
 
 }

@@ -1,12 +1,10 @@
 package com.orderplatform.order_service.infrastructure.outbox;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -18,13 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import com.orderplatform.order_service.TestcontainersConfiguration;
-import com.orderplatform.order_service.api.OrderController;
-import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.clients.consumer.ConsumerRecords;
-import org.apache.kafka.clients.consumer.KafkaConsumer;
-import org.apache.kafka.common.header.Header;
-import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -33,12 +25,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
-import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.client.RestTestClient;
 import org.testcontainers.kafka.KafkaContainer;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -53,9 +43,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 class OutboxConcurrentPollerIT {
 
 	private static final String TOPIC = "order.events.concurrent";
-	private static final String ORDERS_PATH = "/api/v1/orders";
-	private static final String CUSTOMER_ID = "11111111-1111-1111-1111-111111111111";
-	private static final String PRODUCT_A = "22222222-2222-2222-2222-222222222222";
 
 	private final JsonMapper jsonMapper = JsonMapper.builder().build();
 
@@ -110,7 +97,7 @@ class OutboxConcurrentPollerIT {
 		List<UUID> expectedOrderIds = new ArrayList<>();
 		for (int i = 0; i < totalRows; i++) {
 			String idempotencyKey = "idem-concurrent-" + i + "-" + UUID.randomUUID();
-			expectedOrderIds.add(postOrder(idempotencyKey));
+			expectedOrderIds.add(OutboxTestSupport.postSingleItemOrder(restClient, jsonMapper, idempotencyKey));
 		}
 
 		int pendingCount = jdbcClient.sql("SELECT COUNT(*) FROM outbox_events WHERE status = 'PENDING'")
@@ -188,7 +175,14 @@ class OutboxConcurrentPollerIT {
 		assertThat(publishedAts).hasSize(totalRows).doesNotContainNull();
 
 		// 8. Consume Kafka records and verify each event was delivered exactly once
-		List<ConsumerRecord<String, String>> records = consumeRecords(totalRows, Duration.ofSeconds(15));
+		List<ConsumerRecord<String, String>> records = OutboxTestSupport.consumeRecords(
+				kafkaContainer.getBootstrapServers(),
+				TOPIC,
+				"concurrent-poller-it-",
+				totalRows,
+				Duration.ofSeconds(15),
+				Duration.ofMillis(500)
+		);
 		assertThat(records).hasSize(totalRows);
 
 		Set<String> kafkaKeys = records.stream().map(ConsumerRecord::key).collect(Collectors.toSet());
@@ -197,7 +191,7 @@ class OutboxConcurrentPollerIT {
 		assertThat(kafkaKeys).isEqualTo(expectedOrderKeys);
 
 		Set<String> kafkaEventIds = records.stream()
-				.map(r -> headerValue(r, KafkaOutboxEventSender.HEADER_EVENT_ID))
+				.map(r -> OutboxTestSupport.headerValue(r, KafkaOutboxEventSender.HEADER_EVENT_ID))
 				.collect(Collectors.toSet());
 		Set<String> expectedEventIdStrings = expectedEventIds.stream().map(UUID::toString).collect(Collectors.toSet());
 		assertThat(kafkaEventIds).hasSize(totalRows);
@@ -206,61 +200,6 @@ class OutboxConcurrentPollerIT {
 		// 9. Subsequent polls from both pollers are no-ops
 		assertThat(pollerA.pollOnce()).isEqualTo(OutboxPoller.PollResult.EMPTY);
 		assertThat(pollerB.pollOnce()).isEqualTo(OutboxPoller.PollResult.EMPTY);
-	}
-
-	private UUID postOrder(String idempotencyKey) {
-		String requestBody = """
-				{
-				  "customerId": "%s",
-				  "currency": "EUR",
-				  "items": [
-				    { "productId": "%s", "quantity": 1, "unitPrice": "10.0000" }
-				  ]
-				}
-				""".formatted(CUSTOMER_ID, PRODUCT_A);
-
-		var response = restClient.post()
-				.uri(ORDERS_PATH)
-				.header(OrderController.IDEMPOTENCY_KEY_HEADER, idempotencyKey)
-				.contentType(MediaType.APPLICATION_JSON)
-				.body(requestBody)
-				.exchange()
-				.expectStatus().isCreated()
-				.expectBody(String.class)
-				.returnResult();
-
-		JsonNode json = jsonMapper.readTree(response.getResponseBody());
-		return UUID.fromString(json.get("id").asString());
-	}
-
-	private List<ConsumerRecord<String, String>> consumeRecords(int expectedCount, Duration timeout) {
-		Map<String, Object> props = Map.of(
-				ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, kafkaContainer.getBootstrapServers(),
-				ConsumerConfig.GROUP_ID_CONFIG, "concurrent-poller-it-" + UUID.randomUUID(),
-				ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest",
-				ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false",
-				ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName(),
-				ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName()
-		);
-
-		List<ConsumerRecord<String, String>> collected = new ArrayList<>();
-		try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(props)) {
-			consumer.subscribe(List.of(TOPIC));
-			Instant deadline = Instant.now().plus(timeout);
-			while (Instant.now().isBefore(deadline) && collected.size() < expectedCount) {
-				ConsumerRecords<String, String> polled = consumer.poll(Duration.ofMillis(250));
-				polled.forEach(collected::add);
-			}
-			ConsumerRecords<String, String> extra = consumer.poll(Duration.ofMillis(500));
-			extra.forEach(collected::add);
-		}
-		return collected;
-	}
-
-	private static String headerValue(ConsumerRecord<String, String> record, String headerName) {
-		Header header = record.headers().lastHeader(headerName);
-		assertThat(header).as("Expected Kafka header '%s'", headerName).isNotNull();
-		return new String(header.value(), StandardCharsets.UTF_8);
 	}
 
 }
