@@ -30,45 +30,24 @@ public final class PermanentPaymentProviderException extends PermanentPaymentExc
 			String providerReference,
 			Throwable cause
 	) {
-		super(validateFailureReason(failureReason), cause);
+		super(
+				DomainValidation.requireTrimmedText(
+						"failureReason",
+						failureReason,
+						Payment.MAX_FAILURE_REASON_LENGTH
+				),
+				cause
+		);
 		if (provider == null) {
 			throw new PaymentDomainValidationException("provider must not be null");
 		}
 		this.provider = provider;
 		this.failureReason = failureReason;
-		this.providerReference = validateOptionalProviderReference(providerReference);
-	}
-
-	private static String validateFailureReason(String failureReason) {
-		if (failureReason == null || failureReason.isBlank()) {
-			throw new PaymentDomainValidationException("failureReason must not be null or blank");
-		}
-		if (!failureReason.strip().equals(failureReason)) {
-			throw new PaymentDomainValidationException("failureReason must not contain leading or trailing whitespace");
-		}
-		if (failureReason.length() > Payment.MAX_FAILURE_REASON_LENGTH) {
-			throw new PaymentDomainValidationException(
-					"failureReason must not exceed " + Payment.MAX_FAILURE_REASON_LENGTH + " characters"
-			);
-		}
-		return failureReason;
-	}
-
-	private static String validateOptionalProviderReference(String providerReference) {
-		if (providerReference == null) {
-			return null;
-		}
-		if (providerReference.isBlank() || !providerReference.strip().equals(providerReference)) {
-			throw new PaymentDomainValidationException(
-					"providerReference must not be blank or contain leading/trailing whitespace"
-			);
-		}
-		if (providerReference.length() > Payment.MAX_PROVIDER_REFERENCE_LENGTH) {
-			throw new PaymentDomainValidationException(
-					"providerReference must not exceed " + Payment.MAX_PROVIDER_REFERENCE_LENGTH + " characters"
-			);
-		}
-		return providerReference;
+		this.providerReference = DomainValidation.validateOptionalTrimmedText(
+				"providerReference",
+				providerReference,
+				Payment.MAX_PROVIDER_REFERENCE_LENGTH
+		);
 	}
 
 	public PaymentProvider provider() {

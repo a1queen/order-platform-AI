@@ -124,12 +124,8 @@ class JpaPaymentRepositoryAdapter implements PaymentRepository {
 		PaymentEvent paymentEvent = toPaymentEvent(payment, outboxEventId);
 		try {
 			String payload = paymentEventJsonSerializer.serialize(paymentEvent);
-			String eventType = (paymentEvent instanceof PaymentSucceededEvent)
-					? PaymentSucceededEvent.EVENT_TYPE
-					: PaymentFailedEvent.EVENT_TYPE;
-			int schemaVersion = (paymentEvent instanceof PaymentSucceededEvent)
-					? PaymentSucceededEvent.SCHEMA_VERSION
-					: PaymentFailedEvent.SCHEMA_VERSION;
+			String eventType = paymentEvent.eventType();
+			int schemaVersion = paymentEvent.schemaVersion();
 			OutboxEventJpaEntity outboxEvent = OutboxEventJpaEntity.pending(
 					outboxEventId,
 					"Payment",
