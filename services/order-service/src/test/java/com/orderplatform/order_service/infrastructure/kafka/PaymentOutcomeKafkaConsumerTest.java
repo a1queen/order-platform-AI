@@ -1,6 +1,7 @@
 package com.orderplatform.order_service.infrastructure.kafka;
 
-import java.nio.charset.StandardCharsets;
+import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -32,31 +33,27 @@ import static org.mockito.Mockito.when;
 
 class PaymentOutcomeKafkaConsumerTest {
 
-	private static final String EVENT_ID = "10000000-0000-4000-8000-000000000001";
-	private static final String ORDER_ID = "99999999-8888-7777-6666-555555555555";
-	private static final String PAYMENT_ID = "20000000-0000-4000-8000-000000000001";
-	private static final String EVENT_JSON = """
-			{
-			  "eventId": "%s",
-			  "eventType": "payment.succeeded",
-			  "schemaVersion": 1,
-			  "occurredAt": "2026-05-01T12:35:01.654321Z",
-			  "aggregateId": "%s",
-			  "payload": {
-			    "paymentId": "%s",
-			    "orderId": "%s",
-			    "amount": "0.0042",
-			    "currency": "PLN",
-			    "provider": "BLIK",
-			    "providerReference": "provider-reference",
-			    "status": "SUCCEEDED"
-			  }
-			}
-			""".formatted(EVENT_ID, ORDER_ID, PAYMENT_ID, ORDER_ID);
-	private static final String FAILED_EVENT_JSON = EVENT_JSON
-			.replace("payment.succeeded", "payment.failed")
-			.replace("\"status\": \"SUCCEEDED\"", "\"status\": \"FAILED\"")
-			.replace("\"providerReference\": \"provider-reference\",", "\"providerReference\": \"provider-reference\",\n    \"failureReason\": \"provider-declined\",");
+	private static final String EVENT_ID = PaymentOutcomeKafkaTestSupport.DEFAULT_EVENT_ID;
+	private static final String ORDER_ID = PaymentOutcomeKafkaTestSupport.DEFAULT_ORDER_ID;
+	private static final String PAYMENT_ID = PaymentOutcomeKafkaTestSupport.DEFAULT_PAYMENT_ID;
+	private static final String EVENT_JSON = PaymentOutcomeKafkaTestSupport.paymentOutcomePayload(
+			EVENT_ID,
+			ORDER_ID,
+			PAYMENT_ID,
+			"payment.succeeded",
+			"SUCCEEDED",
+			"0.0042",
+			"\"providerReference\": \"provider-reference\","
+	);
+	private static final String FAILED_EVENT_JSON = PaymentOutcomeKafkaTestSupport.paymentOutcomePayload(
+			EVENT_ID,
+			ORDER_ID,
+			PAYMENT_ID,
+			"payment.failed",
+			"FAILED",
+			"0.0042",
+			"\"providerReference\": \"provider-reference\",\n    \"failureReason\": \"provider-declined\","
+	);
 
 	@ParameterizedTest
 	@MethodSource("handlingResults")
@@ -70,13 +67,13 @@ class PaymentOutcomeKafkaConsumerTest {
 		consumer.onPaymentOutcome(record("payment.succeeded", EVENT_JSON));
 
 		verify(handler).handle(new PaymentOutcomeCommand(
-				java.util.UUID.fromString(EVENT_ID),
-				java.util.UUID.fromString(ORDER_ID),
-				java.util.UUID.fromString(PAYMENT_ID),
+				UUID.fromString(EVENT_ID),
+				UUID.fromString(ORDER_ID),
+				UUID.fromString(PAYMENT_ID),
 				PaymentOutcome.SUCCEEDED,
-				new java.math.BigDecimal("0.0042"),
+				new BigDecimal("0.0042"),
 				"PLN",
-				java.time.Instant.parse("2026-05-01T12:35:01.654321Z")
+				Instant.parse("2026-05-01T12:35:01.654321Z")
 		));
 	}
 
@@ -85,8 +82,8 @@ class PaymentOutcomeKafkaConsumerTest {
 		PaymentOutcomeHandler handler = mock(PaymentOutcomeHandler.class);
 		when(handler.handle(any(PaymentOutcomeCommand.class))).thenReturn(
 				new PaymentOutcomeResult.SkippedLateFailure(
-						java.util.UUID.fromString(EVENT_ID),
-						java.util.UUID.fromString(ORDER_ID)
+						UUID.fromString(EVENT_ID),
+						UUID.fromString(ORDER_ID)
 				)
 		);
 		PaymentOutcomeKafkaConsumer consumer = new PaymentOutcomeKafkaConsumer(
@@ -119,7 +116,7 @@ class PaymentOutcomeKafkaConsumerTest {
 				new PaymentOutcomeEventV1Validator(), handler
 		);
 
-		org.assertj.core.api.Assertions.assertThatThrownBy(() -> consumer.onPaymentOutcome(record("payment.succeeded", EVENT_JSON)))
+		assertThatThrownBy(() -> consumer.onPaymentOutcome(record("payment.succeeded", EVENT_JSON)))
 				.isInstanceOf(PaymentOutcomeProcessingException.class)
 				.hasMessage("Payment outcome processing failed: PAYMENT_OUTCOME_HANDLER_FAILURE")
 				.hasNoCause();
@@ -294,19 +291,11 @@ class PaymentOutcomeKafkaConsumerTest {
 			String unknownEventTypeCanary = "payment.canary_unknown";
 			String untrustedHeaderCanary = "UNTRUSTED_HEADER_CANARY_772";
 			ConsumerRecord<String, String> unknownRecord = new ConsumerRecord<>(
-					"payment.events", 1, 4L, rawKeyCanary, "not-json"
+					PaymentOutcomeKafkaTestSupport.SOURCE_TOPIC, 1, 4L, rawKeyCanary, "not-json"
 			);
+			PaymentOutcomeKafkaTestSupport.addRequiredHeaders(unknownRecord.headers(), EVENT_ID, unknownEventTypeCanary);
 			unknownRecord.headers().add(
-					PaymentOutcomeEventV1Validator.HEADER_EVENT_ID, EVENT_ID.getBytes(StandardCharsets.UTF_8)
-			);
-			unknownRecord.headers().add(
-					PaymentOutcomeEventV1Validator.HEADER_EVENT_TYPE, unknownEventTypeCanary.getBytes(StandardCharsets.UTF_8)
-			);
-			unknownRecord.headers().add(
-					PaymentOutcomeEventV1Validator.HEADER_SCHEMA_VERSION, "1".getBytes(StandardCharsets.UTF_8)
-			);
-			unknownRecord.headers().add(
-					"x-untrusted-header", untrustedHeaderCanary.getBytes(StandardCharsets.UTF_8)
+					"x-untrusted-header", PaymentOutcomeKafkaTestSupport.utf8(untrustedHeaderCanary)
 			);
 
 			consumer.onPaymentOutcome(unknownRecord);
@@ -328,8 +317,8 @@ class PaymentOutcomeKafkaConsumerTest {
 	}
 
 	private static Stream<PaymentOutcomeResult> handlingResults() {
-		java.util.UUID eventId = java.util.UUID.fromString(EVENT_ID);
-		java.util.UUID orderId = java.util.UUID.fromString(ORDER_ID);
+		UUID eventId = UUID.fromString(EVENT_ID);
+		UUID orderId = UUID.fromString(ORDER_ID);
 		return Stream.of(
 				new PaymentOutcomeResult.Applied(eventId, orderId, PaymentOutcome.SUCCEEDED),
 				new PaymentOutcomeResult.SkippedDuplicateEvent(eventId, orderId),
@@ -338,10 +327,10 @@ class PaymentOutcomeKafkaConsumerTest {
 	}
 
 	private static ConsumerRecord<String, String> record(String eventType, String value) {
-		ConsumerRecord<String, String> record = new ConsumerRecord<>("payment.events", 1, 4L, ORDER_ID, value);
-		record.headers().add(PaymentOutcomeEventV1Validator.HEADER_EVENT_ID, EVENT_ID.getBytes(StandardCharsets.UTF_8));
-		record.headers().add(PaymentOutcomeEventV1Validator.HEADER_EVENT_TYPE, eventType.getBytes(StandardCharsets.UTF_8));
-		record.headers().add(PaymentOutcomeEventV1Validator.HEADER_SCHEMA_VERSION, "1".getBytes(StandardCharsets.UTF_8));
+		ConsumerRecord<String, String> record = new ConsumerRecord<>(
+				PaymentOutcomeKafkaTestSupport.SOURCE_TOPIC, 1, 4L, ORDER_ID, value
+		);
+		PaymentOutcomeKafkaTestSupport.addRequiredHeaders(record.headers(), EVENT_ID, eventType);
 		return record;
 	}
 
