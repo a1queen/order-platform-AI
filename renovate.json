@@ -17,7 +17,7 @@
     {
       "description": "Group non-major Maven updates across both services into a single monthly PR",
       "matchManagers": [
-        "maven"
+        "maven", "maven-wrapper"
       ],
       "matchUpdateTypes": [
         "minor",
