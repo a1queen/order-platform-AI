@@ -2,8 +2,6 @@ package com.orderplatform.order_service.infrastructure.persistence;
 
 import java.time.Instant;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -33,8 +31,8 @@ class PostgresOutboxStore implements OutboxStore {
 		Objects.requireNonNull(now, "now must not be null");
 		Objects.requireNonNull(leaseUntil, "leaseUntil must not be null");
 
-		OffsetDateTime nowUtc = toUtcMicros(now);
-		OffsetDateTime leaseUntilUtc = toUtcMicros(leaseUntil);
+		OffsetDateTime nowUtc = JdbcTimestamps.toUtcMicros(now);
+		OffsetDateTime leaseUntilUtc = JdbcTimestamps.toUtcMicros(leaseUntil);
 
 		List<ClaimedOutboxEvent> lockedRows = jdbcClient.sql("""
 				SELECT id, aggregate_type, aggregate_id, event_type, schema_version,
@@ -92,7 +90,7 @@ class PostgresOutboxStore implements OutboxStore {
 				WHERE id = :id
 				  AND status = 'PENDING'
 				""")
-				.param("publishedAt", toUtcMicros(publishedAt))
+				.param("publishedAt", JdbcTimestamps.toUtcMicros(publishedAt))
 				.param("id", id)
 				.update();
 
@@ -124,10 +122,10 @@ class PostgresOutboxStore implements OutboxStore {
 				  AND next_attempt_at = :claimedUntil
 				""")
 				.param("newRetryCount", newRetryCount)
-				.param("nextAttemptAt", toUtcMicros(nextAttemptAt))
+				.param("nextAttemptAt", JdbcTimestamps.toUtcMicros(nextAttemptAt))
 				.param("lastError", lastError)
 				.param("id", id)
-				.param("claimedUntil", toUtcMicros(claimedUntil))
+				.param("claimedUntil", JdbcTimestamps.toUtcMicros(claimedUntil))
 				.update();
 
 		return updated == 1;
@@ -157,7 +155,7 @@ class PostgresOutboxStore implements OutboxStore {
 				.param("newRetryCount", newRetryCount)
 				.param("lastError", lastError)
 				.param("id", id)
-				.param("claimedUntil", toUtcMicros(claimedUntil))
+				.param("claimedUntil", JdbcTimestamps.toUtcMicros(claimedUntil))
 				.update();
 
 		return updated == 1;
@@ -177,16 +175,12 @@ class PostgresOutboxStore implements OutboxStore {
 				  AND status = 'PENDING'
 				  AND next_attempt_at = :claimedUntil
 				""")
-				.param("deferredUntil", toUtcMicros(deferredUntil))
+				.param("deferredUntil", JdbcTimestamps.toUtcMicros(deferredUntil))
 				.param("id", id)
-				.param("claimedUntil", toUtcMicros(claimedUntil))
+				.param("claimedUntil", JdbcTimestamps.toUtcMicros(claimedUntil))
 				.update();
 
 		return updated == 1;
-	}
-
-	private static OffsetDateTime toUtcMicros(Instant instant) {
-		return OffsetDateTime.ofInstant(instant.truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC);
 	}
 
 }
