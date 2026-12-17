@@ -73,61 +73,8 @@ public final class Order {
 		else {
 			Set<UUID> seenProductIds = new HashSet<>();
 			for (int i = 0; i < itemSpecs.size(); i++) {
-				ItemSpec spec = itemSpecs.get(i);
-				String prefix = "items[" + i + "]";
-				if (spec == null) {
-					violations.add(new ValidationViolation(prefix, "must not be null"));
-					continue;
-				}
-
-				boolean itemValid = true;
-
-				if (spec.productId() == null) {
-					violations.add(new ValidationViolation(prefix + ".productId", "must not be null"));
-					itemValid = false;
-				}
-				else if (!seenProductIds.add(spec.productId())) {
-					violations.add(new ValidationViolation(prefix + ".productId", "duplicate productId is not allowed"));
-					itemValid = false;
-				}
-
-				if (spec.quantity() == null) {
-					violations.add(new ValidationViolation(prefix + ".quantity", "must not be null"));
-					itemValid = false;
-				}
-				else if (spec.quantity() <= 0) {
-					violations.add(new ValidationViolation(prefix + ".quantity", "must be greater than 0"));
-					itemValid = false;
-				}
-
-				BigDecimal unitPrice = spec.unitPrice();
-				if (unitPrice == null) {
-					violations.add(new ValidationViolation(prefix + ".unitPrice", "must not be null"));
-					itemValid = false;
-				}
-				else {
-					if (!MonetaryAmount.isPositive(unitPrice)) {
-						violations.add(new ValidationViolation(prefix + ".unitPrice", "must be greater than 0"));
-						itemValid = false;
-					}
-					if (!MonetaryAmount.hasAllowedScale(unitPrice)) {
-						violations.add(new ValidationViolation(
-								prefix + ".unitPrice",
-								"must have at most " + MonetaryAmount.MAX_SCALE + " decimal places"
-						));
-						itemValid = false;
-					}
-					if (!MonetaryAmount.isWithinMax(unitPrice)) {
-						violations.add(new ValidationViolation(
-								prefix + ".unitPrice",
-								"must be at most " + MonetaryAmount.MAX_VALUE.toPlainString()
-						));
-						itemValid = false;
-					}
-				}
-
-				if (itemValid) {
-					OrderItem item = new OrderItem(spec.productId(), spec.quantity(), unitPrice);
+				OrderItem item = validateItem(i, itemSpecs.get(i), seenProductIds, violations);
+				if (item != null) {
 					validatedItems.add(item);
 					runningTotal = runningTotal.add(item.lineTotal());
 				}
@@ -154,6 +101,50 @@ public final class Order {
 				clock.instant(),
 				validatedItems
 		);
+	}
+
+	private static OrderItem validateItem(
+			int index,
+			ItemSpec spec,
+			Set<UUID> seenProductIds,
+			List<ValidationViolation> violations
+	) {
+		String prefix = "items[" + index + "]";
+		if (spec == null) {
+			violations.add(new ValidationViolation(prefix, "must not be null"));
+			return null;
+		}
+
+		int initialViolations = violations.size();
+
+		if (spec.productId() == null) {
+			violations.add(new ValidationViolation(prefix + ".productId", "must not be null"));
+		}
+		else if (!seenProductIds.add(spec.productId())) {
+			violations.add(new ValidationViolation(prefix + ".productId", "duplicate productId is not allowed"));
+		}
+
+		if (spec.quantity() == null) {
+			violations.add(new ValidationViolation(prefix + ".quantity", "must not be null"));
+		}
+		else if (spec.quantity() <= 0) {
+			violations.add(new ValidationViolation(prefix + ".quantity", "must be greater than 0"));
+		}
+
+		BigDecimal unitPrice = spec.unitPrice();
+		if (unitPrice == null) {
+			violations.add(new ValidationViolation(prefix + ".unitPrice", "must not be null"));
+		}
+		else {
+			for (String message : MonetaryAmount.validate(unitPrice)) {
+				violations.add(new ValidationViolation(prefix + ".unitPrice", message));
+			}
+		}
+
+		if (violations.size() > initialViolations) {
+			return null;
+		}
+		return new OrderItem(spec.productId(), spec.quantity(), unitPrice);
 	}
 
 	public static Order restore(

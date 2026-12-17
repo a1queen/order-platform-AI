@@ -93,7 +93,7 @@ public class OrderController {
 	public ResponseEntity<OrderPageResponse> listOrders(
 			@RequestParam(name = "customerId", required = false) UUID customerId,
 			@RequestParam(name = "status", required = false) OrderStatus status,
-			@RequestParam(name = "limit", defaultValue = "20")
+			@RequestParam(name = "limit", defaultValue = "" + OrderListQuery.DEFAULT_LIMIT)
 			@Min(value = OrderListQuery.MIN_LIMIT, message = "must be at least " + OrderListQuery.MIN_LIMIT)
 			@Max(value = OrderListQuery.MAX_LIMIT, message = "must be at most " + OrderListQuery.MAX_LIMIT)
 			int limit,
