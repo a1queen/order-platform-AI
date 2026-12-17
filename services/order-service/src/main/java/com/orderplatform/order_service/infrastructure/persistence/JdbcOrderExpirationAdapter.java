@@ -1,9 +1,6 @@
 package com.orderplatform.order_service.infrastructure.persistence;
 
 import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
-import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -49,16 +46,12 @@ class JdbcOrderExpirationAdapter implements OrderExpirationPort {
 			  AND order_row.status = 'CREATED'
 			RETURNING order_row.id
 			""")
-				.param("cutoff", toUtcMicros(cutoff))
-				.param("now", toUtcMicros(now))
+				.param("cutoff", JdbcTimestamps.toUtcMicros(cutoff))
+				.param("now", JdbcTimestamps.toUtcMicros(now))
 				.param("batchSize", batchSize)
 				.query(UUID.class)
 				.list()
 				.size();
-	}
-
-	private static OffsetDateTime toUtcMicros(Instant instant) {
-		return OffsetDateTime.ofInstant(instant.truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC);
 	}
 
 }

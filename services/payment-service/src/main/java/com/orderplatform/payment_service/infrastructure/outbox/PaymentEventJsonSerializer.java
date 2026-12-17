@@ -37,13 +37,8 @@ public class PaymentEventJsonSerializer {
 		Objects.requireNonNull(event, "event must not be null");
 
 		Payment payment = event.payment();
-		Object payloadJson;
-		String eventType;
-		int schemaVersion;
-		if (event instanceof PaymentSucceededEvent) {
-			eventType = PaymentSucceededEvent.EVENT_TYPE;
-			schemaVersion = PaymentSucceededEvent.SCHEMA_VERSION;
-			payloadJson = new PaymentSucceededPayloadJson(
+		Object payloadJson = switch (event) {
+			case PaymentSucceededEvent _ -> new PaymentSucceededPayloadJson(
 					payment.id(),
 					payment.orderId(),
 					formatMoney(payment.money().amount()),
@@ -52,11 +47,7 @@ public class PaymentEventJsonSerializer {
 					payment.providerReference(),
 					payment.status().name()
 			);
-		}
-		else if (event instanceof PaymentFailedEvent) {
-			eventType = PaymentFailedEvent.EVENT_TYPE;
-			schemaVersion = PaymentFailedEvent.SCHEMA_VERSION;
-			payloadJson = new PaymentFailedPayloadJson(
+			case PaymentFailedEvent _ -> new PaymentFailedPayloadJson(
 					payment.id(),
 					payment.orderId(),
 					formatMoney(payment.money().amount()),
@@ -66,15 +57,12 @@ public class PaymentEventJsonSerializer {
 					payment.failureReason(),
 					payment.status().name()
 			);
-		}
-		else {
-			throw new IllegalArgumentException("Unsupported payment event type: " + event.getClass().getName());
-		}
+		};
 
 		return jsonMapper.writeValueAsString(new EnvelopeJson(
 				event.eventId(),
-				eventType,
-				schemaVersion,
+				event.eventType(),
+				event.schemaVersion(),
 				formatOccurredAt(event.occurredAt()),
 				event.orderId(),
 				payloadJson

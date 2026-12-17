@@ -1,9 +1,6 @@
 package com.orderplatform.order_service.infrastructure.persistence;
 
 import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -34,10 +31,6 @@ public class JdbcPaymentOutcomeTransaction implements PaymentOutcomeTransaction 
 		return operation.apply(new JdbcPaymentOutcomeSession(jdbcClient));
 	}
 
-	private static OffsetDateTime toUtcMicros(Instant instant) {
-		return OffsetDateTime.ofInstant(instant.truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC);
-	}
-
 	private static final class JdbcPaymentOutcomeSession implements PaymentOutcomeSession {
 
 		private final JdbcClient jdbcClient;
@@ -56,7 +49,7 @@ public class JdbcPaymentOutcomeTransaction implements PaymentOutcomeTransaction 
 					.param("eventId", eventId)
 					.param("orderId", orderId)
 					.param("eventType", eventType)
-					.param("processedAt", toUtcMicros(processedAt))
+					.param("processedAt", JdbcTimestamps.toUtcMicros(processedAt))
 					.update();
 			return inserted == 1;
 		}
@@ -89,7 +82,7 @@ public class JdbcPaymentOutcomeTransaction implements PaymentOutcomeTransaction 
 					  AND status = :expectedStatus
 					""")
 					.param("status", status.name())
-					.param("updatedAt", toUtcMicros(updatedAt))
+					.param("updatedAt", JdbcTimestamps.toUtcMicros(updatedAt))
 					.param("orderId", orderId)
 					.param("expectedStatus", expectedStatus.name())
 					.update();

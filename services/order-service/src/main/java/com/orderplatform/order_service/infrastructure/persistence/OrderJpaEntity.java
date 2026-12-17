@@ -124,10 +124,6 @@ class OrderJpaEntity implements Persistable<UUID> {
 		return totalAmount;
 	}
 
-	String getIdempotencyKey() {
-		return idempotencyKey;
-	}
-
 	String getRequestHash() {
 		return requestHash;
 	}

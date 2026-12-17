@@ -8,19 +8,15 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class CreateOrderIdempotencyIT extends AbstractOrderApiIT {
 
-	private static final String ORDERS_PATH = "/api/v1/orders";
 	private static final String CUSTOMER_ID = "11111111-1111-1111-1111-111111111111";
 	private static final String OTHER_CUSTOMER_ID = "99999999-9999-9999-9999-999999999999";
 	private static final String PRODUCT_A = "22222222-2222-2222-2222-222222222222";
 	private static final String PRODUCT_B = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-
-	private final JsonMapper jsonMapper = JsonMapper.builder().build();
 
 	@Test
 	void replaysExactSameRequestWith200SameBodyNoLocationHeaderAndSinglePersistedRow() {

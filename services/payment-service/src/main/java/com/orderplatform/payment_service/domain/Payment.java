@@ -55,7 +55,12 @@ public record Payment(
 
 		switch (status) {
 			case SUCCEEDED -> {
-				validateRequiredProviderReference(providerReference);
+				DomainValidation.requireTrimmedText(
+						"providerReference",
+						providerReference,
+						MAX_PROVIDER_REFERENCE_LENGTH,
+						"providerReference must not be null or blank when status is SUCCEEDED"
+				);
 				if (failureReason != null) {
 					throw new PaymentDomainValidationException(
 							"failureReason must be null when status is SUCCEEDED"
@@ -63,8 +68,17 @@ public record Payment(
 				}
 			}
 			case FAILED -> {
-				validateOptionalProviderReference(providerReference);
-				validateRequiredFailureReason(failureReason);
+				DomainValidation.validateOptionalTrimmedText(
+						"providerReference",
+						providerReference,
+						MAX_PROVIDER_REFERENCE_LENGTH
+				);
+				DomainValidation.requireTrimmedText(
+						"failureReason",
+						failureReason,
+						MAX_FAILURE_REASON_LENGTH,
+						"failureReason must not be null or blank when status is FAILED"
+				);
 			}
 		}
 	}
@@ -169,47 +183,6 @@ public record Payment(
 
 	public String currency() {
 		return money.currency();
-	}
-
-	private static void validateRequiredProviderReference(String providerReference) {
-		if (providerReference == null || providerReference.isBlank()) {
-			throw new PaymentDomainValidationException(
-					"providerReference must not be null or blank when status is SUCCEEDED"
-			);
-		}
-		validateTrimmedMaxLength("providerReference", providerReference, MAX_PROVIDER_REFERENCE_LENGTH);
-	}
-
-	private static void validateOptionalProviderReference(String providerReference) {
-		if (providerReference == null) {
-			return;
-		}
-		if (providerReference.isBlank()) {
-			throw new PaymentDomainValidationException("providerReference must not be blank");
-		}
-		validateTrimmedMaxLength("providerReference", providerReference, MAX_PROVIDER_REFERENCE_LENGTH);
-	}
-
-	private static void validateRequiredFailureReason(String failureReason) {
-		if (failureReason == null || failureReason.isBlank()) {
-			throw new PaymentDomainValidationException(
-					"failureReason must not be null or blank when status is FAILED"
-			);
-		}
-		validateTrimmedMaxLength("failureReason", failureReason, MAX_FAILURE_REASON_LENGTH);
-	}
-
-	private static void validateTrimmedMaxLength(String fieldName, String value, int maxLength) {
-		if (!value.strip().equals(value)) {
-			throw new PaymentDomainValidationException(
-					fieldName + " must not contain leading or trailing whitespace"
-			);
-		}
-		if (value.length() > maxLength) {
-			throw new PaymentDomainValidationException(
-					fieldName + " must not exceed " + maxLength + " characters"
-			);
-		}
 	}
 
 }

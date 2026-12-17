@@ -1,9 +1,6 @@
 package com.orderplatform.order_service.infrastructure.persistence;
 
 import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
-import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -45,7 +42,7 @@ class JdbcOrderRetentionAdapter implements OrderRetentionPort {
 				  AND outbox_row.published_at < :cutoff
 				RETURNING outbox_row.id
 			""")
-				.param("cutoff", toUtcMicros(cutoff))
+				.param("cutoff", JdbcTimestamps.toUtcMicros(cutoff))
 				.param("batchSize", batchSize)
 				.query(UUID.class)
 				.list()
@@ -71,7 +68,7 @@ class JdbcOrderRetentionAdapter implements OrderRetentionPort {
 				  AND processed_event.processed_at < :cutoff
 				RETURNING processed_event.event_id
 			""")
-				.param("cutoff", toUtcMicros(cutoff))
+				.param("cutoff", JdbcTimestamps.toUtcMicros(cutoff))
 				.param("batchSize", batchSize)
 				.query(UUID.class)
 				.list()
@@ -83,10 +80,6 @@ class JdbcOrderRetentionAdapter implements OrderRetentionPort {
 		if (batchSize < 1) {
 			throw new IllegalArgumentException("batchSize must be at least 1");
 		}
-	}
-
-	private static OffsetDateTime toUtcMicros(Instant instant) {
-		return OffsetDateTime.ofInstant(instant.truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC);
 	}
 
 }

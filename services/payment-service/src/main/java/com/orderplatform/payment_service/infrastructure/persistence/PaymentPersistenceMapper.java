@@ -48,13 +48,4 @@ final class PaymentPersistenceMapper {
 		);
 	}
 
-	static ProcessedEvent toDomain(ProcessedEventJpaEntity entity) {
-		return ProcessedEvent.of(
-				entity.getEventId(),
-				entity.getOrderId(),
-				entity.getEventType(),
-				entity.getProcessedAt()
-		);
-	}
-
 }

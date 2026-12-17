@@ -13,19 +13,7 @@ public record PaymentIdempotencyKey(String value) {
 	public static final int MAX_LENGTH = 128;
 
 	public PaymentIdempotencyKey {
-		if (value == null || value.isBlank()) {
-			throw new PaymentDomainValidationException("PaymentIdempotencyKey value must not be null or blank");
-		}
-		if (!value.strip().equals(value)) {
-			throw new PaymentDomainValidationException(
-					"PaymentIdempotencyKey value must not contain leading or trailing whitespace"
-			);
-		}
-		if (value.length() > MAX_LENGTH) {
-			throw new PaymentDomainValidationException(
-					"PaymentIdempotencyKey value must not exceed " + MAX_LENGTH + " characters"
-			);
-		}
+		DomainValidation.requireTrimmedText("PaymentIdempotencyKey value", value, MAX_LENGTH);
 	}
 
 	public static PaymentIdempotencyKey forOrder(UUID orderId) {

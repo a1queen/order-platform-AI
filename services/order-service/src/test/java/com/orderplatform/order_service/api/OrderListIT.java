@@ -16,20 +16,16 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.MediaType;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class OrderListIT extends AbstractOrderApiIT {
 
-	private static final String ORDERS_PATH = "/api/v1/orders";
 	private static final UUID CUSTOMER_A = UUID.fromString("11111111-1111-1111-1111-111111111111");
 	private static final UUID CUSTOMER_B = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
 	private static final UUID PRODUCT_A = UUID.fromString("22222222-2222-2222-2222-222222222222");
 	private static final UUID PRODUCT_B = UUID.fromString("33333333-3333-3333-3333-333333333333");
 	private static final Instant TIED_CREATED_AT = Instant.parse("2026-06-01T12:34:56.123456Z");
-
-	private final JsonMapper jsonMapper = JsonMapper.builder().build();
 
 	@Test
 	void traversesTimestampTiesWithoutDuplicatesAndPreservesItemOrder() throws Exception {
@@ -104,26 +100,26 @@ class OrderListIT extends AbstractOrderApiIT {
 	@ParameterizedTest
 	@ValueSource(strings = {"0", "101", "abc"})
 	void rejectsInvalidLimitAsValidationProblem(String limit) {
-		assertValidationProblem(ORDERS_PATH + "?limit=" + limit, "limit");
+		assertValidationProblem(restClient.get().uri(ORDERS_PATH + "?limit=" + limit), "limit");
 	}
 
 	@ParameterizedTest
 	@ValueSource(strings = {"", "%20%20", "not-a-cursor", "AA=="})
 	void rejectsBlankMalformedAndNonCanonicalCursors(String cursor) {
-		assertValidationProblem(ORDERS_PATH + "?cursor=" + cursor, "cursor");
+		assertValidationProblem(restClient.get().uri(ORDERS_PATH + "?cursor=" + cursor), "cursor");
 	}
 
 	@Test
 	void rejectsOversizedCursorWithoutEchoingItsValue() {
 		String cursor = "a".repeat(129);
-		String responseBody = assertValidationProblem(ORDERS_PATH + "?cursor=" + cursor, "cursor");
+		String responseBody = assertValidationProblem(restClient.get().uri(ORDERS_PATH + "?cursor=" + cursor), "cursor");
 		assertThat(responseBody).doesNotContain(cursor);
 	}
 
 	@Test
 	void rejectsMalformedCustomerUuidAndUnknownStatusAsValidationProblems() {
-		assertValidationProblem(ORDERS_PATH + "?customerId=not-a-uuid", "customerId");
-		assertValidationProblem(ORDERS_PATH + "?status=UNKNOWN", "status");
+		assertValidationProblem(restClient.get().uri(ORDERS_PATH + "?customerId=not-a-uuid"), "customerId");
+		assertValidationProblem(restClient.get().uri(ORDERS_PATH + "?status=UNKNOWN"), "status");
 	}
 
 	private JsonNode getPage(String path) throws Exception {
@@ -136,21 +132,6 @@ class OrderListIT extends AbstractOrderApiIT {
 				.returnResult()
 				.getResponseBody();
 		return jsonMapper.readTree(responseBody);
-	}
-
-	private String assertValidationProblem(String path, String field) {
-		String body = restClient.get()
-				.uri(path)
-				.exchange()
-				.expectStatus().isBadRequest()
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
-				.expectBody(String.class)
-				.returnResult()
-				.getResponseBody();
-		assertThat(body).contains("\"type\":\"urn:order-platform:problem:validation-error\"");
-		assertThat(body).contains("\"status\":400");
-		assertThat(body).contains("\"field\":\"" + field + "\"");
-		return body;
 	}
 
 	private List<String> orderIds(JsonNode page) {

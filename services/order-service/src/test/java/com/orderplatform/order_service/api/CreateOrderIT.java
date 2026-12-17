@@ -3,7 +3,6 @@ package com.orderplatform.order_service.api;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -18,21 +17,16 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.test.web.servlet.client.RestTestClient;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 class CreateOrderIT extends AbstractOrderApiIT {
 
-	private static final String ORDERS_PATH = "/api/v1/orders";
 	private static final String CUSTOMER_ID = "11111111-1111-1111-1111-111111111111";
 	private static final String PRODUCT_A = "22222222-2222-2222-2222-222222222222";
 	private static final String PRODUCT_B = "33333333-3333-3333-3333-333333333333";
-
-	private final JsonMapper jsonMapper = JsonMapper.builder().build();
 
 	@Test
 	void createsOrderReturns201WithLocationPersistsRowsAndIgnoresClientTotal() {
@@ -401,15 +395,16 @@ class CreateOrderIT extends AbstractOrderApiIT {
 				}
 				""".formatted(CUSTOMER_ID, PRODUCT_A, hugeJsonNumber);
 
-		assertTimeoutPreemptively(Duration.ofSeconds(5), () ->
-				assertValidationProblem(
-						restClient.post()
-								.uri(ORDERS_PATH)
-								.header(OrderController.IDEMPOTENCY_KEY_HEADER, "idem-exp-" + UUID.randomUUID())
-								.contentType(MediaType.APPLICATION_JSON)
-								.body(body),
-						"items[0].unitPrice"
-				));
+		assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+			assertValidationProblem(
+					restClient.post()
+							.uri(ORDERS_PATH)
+							.header(OrderController.IDEMPOTENCY_KEY_HEADER, "idem-exp-" + UUID.randomUUID())
+							.contentType(MediaType.APPLICATION_JSON)
+							.body(body),
+					"items[0].unitPrice"
+			);
+		});
 
 		assertThat(countOrders()).isZero();
 		assertThat(countOutboxEvents()).isZero();
@@ -469,30 +464,6 @@ class CreateOrderIT extends AbstractOrderApiIT {
 
 		assertThat(countOrders()).isEqualTo(1);
 		assertThat(countOutboxEvents()).isEqualTo(1);
-	}
-
-	private void assertValidationProblem(RestTestClient.RequestHeadersSpec<?> requestSpec, String expectedField) {
-		var result = requestSpec.exchange()
-				.expectStatus().isBadRequest()
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
-				.expectBody(String.class)
-				.returnResult();
-
-		JsonNode problem = jsonMapper.readTree(result.getResponseBody());
-		assertThat(problem.get("type").asString()).isEqualTo("urn:order-platform:problem:validation-error");
-		assertThat(problem.get("status").asInt()).isEqualTo(400);
-		assertThat(problem.get("title").asString()).isEqualTo("Validation failed");
-		assertThat(problem.get("instance").asString()).isEqualTo(ORDERS_PATH);
-
-		JsonNode errors = problem.get("errors");
-		assertThat(errors).isNotNull();
-		assertThat(errors.isArray()).isTrue();
-		assertThat(errors.isEmpty()).isFalse();
-
-		List<String> fields = IntStream.range(0, errors.size())
-				.mapToObj(i -> errors.get(i).get("field").asString())
-				.toList();
-		assertThat(fields).contains(expectedField);
 	}
 
 	private static String validSingleItemBody() {
