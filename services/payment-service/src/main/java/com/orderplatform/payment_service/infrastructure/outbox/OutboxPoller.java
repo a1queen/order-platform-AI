@@ -85,10 +85,10 @@ public class OutboxPoller {
 						);
 					}
 				}
-				catch (RuntimeException ignored) {
+				catch (RuntimeException ex) {
 					log.error(
-							"Acknowledged event status write failed (outboxEventId={}, aggregateId={}, eventType={}, retryCount={}, failureCode=STATUS_WRITE_FAILED)",
-							event.id(), event.aggregateId(), event.eventType(), event.retryCount()
+							"Acknowledged event status write failed (outboxEventId={}, aggregateId={}, eventType={}, retryCount={}, failureCode=STATUS_WRITE_FAILED, exceptionType={})",
+							event.id(), event.aggregateId(), event.eventType(), event.retryCount(), ex.getClass().getSimpleName(), ex
 					);
 				}
 				continue;
@@ -111,6 +111,7 @@ public class OutboxPoller {
 			);
 			if (decision.exhausted()) {
 				boolean transitioned = false;
+				boolean statusWriteFailed = false;
 				try {
 					transitioned = outboxStore.markFailed(
 							event.id(),
@@ -119,10 +120,11 @@ public class OutboxPoller {
 							decision.lastError()
 					);
 				}
-				catch (RuntimeException ignored) {
+				catch (RuntimeException ex) {
+					statusWriteFailed = true;
 					log.error(
-							"Terminal status write failed (outboxEventId={}, aggregateId={}, eventType={}, retryCount={}, failureCode=STATUS_WRITE_FAILED)",
-							event.id(), event.aggregateId(), event.eventType(), decision.newRetryCount()
+							"Terminal status write failed (outboxEventId={}, aggregateId={}, eventType={}, retryCount={}, failureCode=STATUS_WRITE_FAILED, exceptionType={})",
+							event.id(), event.aggregateId(), event.eventType(), decision.newRetryCount(), ex.getClass().getSimpleName(), ex
 					);
 				}
 				blockedAggregates.put(event.aggregateId(), transitioned ? failureNow : event.claimedUntil());
@@ -132,7 +134,7 @@ public class OutboxPoller {
 							event.id(), event.aggregateId(), event.eventType(), decision.newRetryCount(), decision.lastError()
 					);
 				}
-				else {
+				else if (!statusWriteFailed) {
 					log.warn(
 							"Terminal status lease fence rejected (outboxEventId={}, aggregateId={}, eventType={}, retryCount={}, failureCode=STALE_LEASE)",
 							event.id(), event.aggregateId(), event.eventType(), decision.newRetryCount()
@@ -141,6 +143,7 @@ public class OutboxPoller {
 			}
 			else {
 				boolean transitioned = false;
+				boolean statusWriteFailed = false;
 				try {
 					transitioned = outboxStore.markRetry(
 							event.id(),
@@ -150,10 +153,11 @@ public class OutboxPoller {
 							decision.lastError()
 					);
 				}
-				catch (RuntimeException ignored) {
+				catch (RuntimeException ex) {
+					statusWriteFailed = true;
 					log.error(
-							"Retry status write failed (outboxEventId={}, aggregateId={}, eventType={}, retryCount={}, failureCode=STATUS_WRITE_FAILED)",
-							event.id(), event.aggregateId(), event.eventType(), decision.newRetryCount()
+							"Retry status write failed (outboxEventId={}, aggregateId={}, eventType={}, retryCount={}, failureCode=STATUS_WRITE_FAILED, exceptionType={})",
+							event.id(), event.aggregateId(), event.eventType(), decision.newRetryCount(), ex.getClass().getSimpleName(), ex
 					);
 				}
 				blockedAggregates.put(
@@ -166,7 +170,7 @@ public class OutboxPoller {
 							event.id(), event.aggregateId(), event.eventType(), decision.newRetryCount(), decision.lastError()
 					);
 				}
-				else {
+				else if (!statusWriteFailed) {
 					log.warn(
 							"Retry status lease fence rejected (outboxEventId={}, aggregateId={}, eventType={}, retryCount={}, failureCode=STALE_LEASE)",
 							event.id(), event.aggregateId(), event.eventType(), decision.newRetryCount()
@@ -202,10 +206,10 @@ public class OutboxPoller {
 				);
 			}
 		}
-		catch (RuntimeException ignored) {
+		catch (RuntimeException ex) {
 			log.error(
-					"Aggregate deferral failed (outboxEventId={}, aggregateId={}, eventType={}, retryCount={}, failureCode=STATUS_WRITE_FAILED)",
-					event.id(), event.aggregateId(), event.eventType(), event.retryCount()
+					"Aggregate deferral failed (outboxEventId={}, aggregateId={}, eventType={}, retryCount={}, failureCode=STATUS_WRITE_FAILED, exceptionType={})",
+					event.id(), event.aggregateId(), event.eventType(), event.retryCount(), ex.getClass().getSimpleName(), ex
 			);
 		}
 	}
