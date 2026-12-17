@@ -2,5 +2,60 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "timezone": "Europe/Warsaw",
+  "baseBranchPatterns": [
+    "dev"
+  ],
+  "schedule": [
+    "before 6am on the first day of the month"
+  ],
+  "dependencyDashboard": true,
+  "prConcurrentLimit": 3,
+  "minimumReleaseAge": "3 days",
+  "packageRules": [
+    {
+      "description": "Group non-major Maven updates across both services into a single monthly PR",
+      "matchManagers": [
+        "maven"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "maven non-major dependencies"
+    },
+    {
+      "description": "Group non-major GitHub Actions updates into a single monthly PR",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "groupName": "github-actions non-major"
+    },
+    {
+      "description": "Require manual approval in the Dependency Dashboard for major updates",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "dependencyDashboardApproval": true
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track Testcontainers Docker images referenced in src/test Java files",
+      "managerFilePatterns": [
+        "/(^|/)src/test/.*\\.java$/"
+      ],
+      "matchStrings": [
+        "(?:(?:PostgreSQL|Kafka|ConfluentKafka|ApacheKafka)Container(?:<[^>]*>)?|DockerImageName\\.parse)\\(\"(?<depName>[a-z0-9./-]+):(?<currentValue>[0-9][a-z0-9._-]*)\""
+      ],
+      "datasourceTemplate": "docker"
+    }
   ]
 }
