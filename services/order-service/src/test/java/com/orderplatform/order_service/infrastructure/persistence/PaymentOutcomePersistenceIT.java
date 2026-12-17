@@ -3,7 +3,6 @@ package com.orderplatform.order_service.infrastructure.persistence;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
@@ -24,50 +23,30 @@ import com.orderplatform.order_service.application.port.out.OrderExpirationPort;
 import com.orderplatform.order_service.application.port.out.PaymentOutcomeTransaction;
 import com.orderplatform.order_service.domain.OrderStatus;
 import com.orderplatform.order_service.infrastructure.config.PaymentOutcomeHandlerConfiguration;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
-import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @Tag("integration")
-@Testcontainers
-@DataJpaTest(properties = "spring.jpa.hibernate.ddl-auto=validate", showSql = false)
-@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Import({
 		PaymentOutcomeHandlerConfiguration.class,
 		PaymentOutcomePersistenceIT.ClockConfiguration.class,
 		JdbcOrderExpirationAdapter.class
 })
-class PaymentOutcomePersistenceIT {
+class PaymentOutcomePersistenceIT extends AbstractPersistenceIT {
 
 	private static final Instant CREATED_AT = Instant.parse("2026-05-01T10:00:00.123456Z");
 	private static final Instant OUTCOME_AT = Instant.parse("2026-05-02T12:34:56.654321Z");
 	private static final UUID CUSTOMER_ID = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
 	private static final BigDecimal AMOUNT = new BigDecimal("12.3400");
 	private static final String CURRENCY = "EUR";
-
-	@Container
-	private static final PostgreSQLContainer postgres =
-			new PostgreSQLContainer(DockerImageName.parse("postgres:17-alpine"));
 
 	@Autowired
 	private PaymentOutcomeHandler paymentOutcomeHandler;
@@ -80,21 +59,6 @@ class PaymentOutcomePersistenceIT {
 
 	@Autowired
 	private SpringDataOrderRepository orderJpaRepository;
-
-	@Autowired
-	private JdbcClient jdbcClient;
-
-	@DynamicPropertySource
-	static void configurePostgres(DynamicPropertyRegistry registry) {
-		registry.add("spring.datasource.url", postgres::getJdbcUrl);
-		registry.add("spring.datasource.username", postgres::getUsername);
-		registry.add("spring.datasource.password", postgres::getPassword);
-	}
-
-	@BeforeEach
-	void cleanDatabase() {
-		jdbcClient.sql("TRUNCATE TABLE processed_events, outbox_events, order_items, orders").update();
-	}
 
 	@Test
 	void jpaValidatesAndRoundTripsUpdatedAtAndJdbcTransitions() {
@@ -380,13 +344,6 @@ class PaymentOutcomePersistenceIT {
 		catch (InvalidOrderStateTransitionException exception) {
 			return exception;
 		}
-	}
-
-	private Instant updatedAt(UUID orderId) {
-		return jdbcClient.sql("SELECT updated_at FROM orders WHERE id = :orderId")
-				.param("orderId", orderId)
-				.query((rs, _) -> rs.getObject("updated_at", OffsetDateTime.class).toInstant())
-				.single();
 	}
 
 	private String eventType(UUID eventId) {
