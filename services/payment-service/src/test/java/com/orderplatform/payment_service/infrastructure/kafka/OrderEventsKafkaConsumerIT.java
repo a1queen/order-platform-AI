@@ -1,7 +1,5 @@
 package com.orderplatform.payment_service.infrastructure.kafka;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -9,7 +7,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import com.orderplatform.payment_service.TestcontainersConfiguration;
@@ -19,10 +16,7 @@ import com.orderplatform.payment_service.application.port.out.ProcessedEventRepo
 import com.orderplatform.payment_service.domain.Payment;
 import com.orderplatform.payment_service.domain.PaymentProvider;
 import com.orderplatform.payment_service.domain.PaymentStatus;
-import org.apache.kafka.clients.admin.AdminClient;
-import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.ProducerRecord;
-import org.apache.kafka.common.errors.TopicExistsException;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -44,8 +38,6 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -62,13 +54,13 @@ class OrderEventsKafkaConsumerIT {
 	private static final String TOPIC = "order.events";
 	private static final int TOPIC_PARTITIONS = 3;
 	private static final String TEST_GROUP_ID = "payment-service-it-" + UUID.randomUUID();
-	private static final String FIXTURE_PATH = "/fixtures/order-created.v1.valid.json";
 	private static final UUID FIXTURE_EVENT_ID = UUID.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
 	private static final UUID FIXTURE_ORDER_ID = UUID.fromString("99999999-8888-7777-6666-555555555555");
-	private static final String VALID_FIXTURE_JSON = loadFixture(FIXTURE_PATH);
+	private static final String VALID_FIXTURE_JSON = OrderEventsKafkaTestFixtures.loadFixture(
+			OrderEventsKafkaTestFixtures.ORDER_CREATED_V1_FIXTURE_PATH
+	);
 	private static final Duration AWAIT_TIMEOUT = Duration.ofSeconds(15);
 
-	private final JsonMapper jsonMapper = JsonMapper.builder().build();
 	private final List<Boolean> transactionActiveDuringCharge = new CopyOnWriteArrayList<>();
 
 	@Autowired
@@ -102,7 +94,7 @@ class OrderEventsKafkaConsumerIT {
 
 	@BeforeAll
 	void createTopicAndStartListener() throws Exception {
-		ensureTopicExistsWithThreePartitions();
+		OrderEventsKafkaTestFixtures.ensureTopicExists(kafkaAdmin, TOPIC, TOPIC_PARTITIONS);
 
 		var container = kafkaListenerEndpointRegistry.getListenerContainer(OrderEventsKafkaConsumer.LISTENER_ID);
 		assertThat(container)
@@ -152,7 +144,7 @@ class OrderEventsKafkaConsumerIT {
 
 		UUID plnOrderId = UUID.randomUUID();
 		UUID plnEventId = UUID.randomUUID();
-		String plnPayload = buildOrderCreatedJson(plnEventId, plnOrderId, "PLN", "149.9900");
+		String plnPayload = OrderEventsKafkaTestFixtures.buildOrderCreatedJson(plnEventId, plnOrderId, "PLN", "149.9900");
 		sendOrderCreatedRecord(plnOrderId, plnEventId, plnPayload);
 
 		await().atMost(AWAIT_TIMEOUT).untilAsserted(() -> {
@@ -183,7 +175,7 @@ class OrderEventsKafkaConsumerIT {
 	void persistsPermanentProviderDeclineAsFailedPaymentWithProcessedEvent() throws Exception {
 		UUID declinedOrderId = UUID.randomUUID();
 		UUID declinedEventId = UUID.randomUUID();
-		String declinedPayload = buildOrderCreatedJson(declinedEventId, declinedOrderId, "EUR", "42.0042");
+		String declinedPayload = OrderEventsKafkaTestFixtures.buildOrderCreatedJson(declinedEventId, declinedOrderId, "EUR", "42.0042");
 
 		sendOrderCreatedRecord(declinedOrderId, declinedEventId, declinedPayload);
 
@@ -206,7 +198,7 @@ class OrderEventsKafkaConsumerIT {
 	void handlesExactRedeliveryAndDuplicateOrderWithDistinctEventIdIdempotently() throws Exception {
 		UUID orderId = UUID.randomUUID();
 		UUID firstEventId = UUID.randomUUID();
-		String firstPayload = buildOrderCreatedJson(firstEventId, orderId, "PLN", "75.0000");
+		String firstPayload = OrderEventsKafkaTestFixtures.buildOrderCreatedJson(firstEventId, orderId, "PLN", "75.0000");
 
 		sendOrderCreatedRecord(orderId, firstEventId, firstPayload);
 
@@ -222,7 +214,7 @@ class OrderEventsKafkaConsumerIT {
 
 		// 2. Duplicate orderId with a distinct eventId (same partition key guarantees ordered processing after #1)
 		UUID secondEventId = UUID.randomUUID();
-		String secondPayload = buildOrderCreatedJson(secondEventId, orderId, "PLN", "75.0000");
+		String secondPayload = OrderEventsKafkaTestFixtures.buildOrderCreatedJson(secondEventId, orderId, "PLN", "75.0000");
 		sendOrderCreatedRecord(orderId, secondEventId, secondPayload);
 
 		await().atMost(AWAIT_TIMEOUT).untilAsserted(() ->
@@ -263,7 +255,7 @@ class OrderEventsKafkaConsumerIT {
 		kafkaTemplate.send(unknownRecord).get(10, TimeUnit.SECONDS);
 
 		UUID validEventId = UUID.randomUUID();
-		String validPayload = buildOrderCreatedJson(validEventId, sharedPartitionKey, "USD", "19.9500");
+		String validPayload = OrderEventsKafkaTestFixtures.buildOrderCreatedJson(validEventId, sharedPartitionKey, "USD", "19.9500");
 		sendOrderCreatedRecord(sharedPartitionKey, validEventId, validPayload);
 
 		await().atMost(AWAIT_TIMEOUT).untilAsserted(() -> {
@@ -283,59 +275,14 @@ class OrderEventsKafkaConsumerIT {
 				.containsOnly(false);
 	}
 
-	private void ensureTopicExistsWithThreePartitions() throws Exception {
-		try (AdminClient adminClient = AdminClient.create(kafkaAdmin.getConfigurationProperties())) {
-			try {
-				adminClient.createTopics(List.of(new NewTopic(TOPIC, TOPIC_PARTITIONS, (short) 1)))
-						.all()
-						.get(15, TimeUnit.SECONDS);
-			}
-			catch (ExecutionException ex) {
-				if (!(ex.getCause() instanceof TopicExistsException)) {
-					throw ex;
-				}
-			}
-		}
-	}
-
 	private void sendOrderCreatedRecord(UUID orderId, UUID eventId, String jsonPayload) throws Exception {
-		ProducerRecord<Object, Object> record = new ProducerRecord<>(TOPIC, orderId.toString(), jsonPayload);
-		record.headers().add(new RecordHeader(
-				OrderCreatedEventV1ContractValidator.HEADER_EVENT_ID,
-				eventId.toString().getBytes(StandardCharsets.UTF_8)
-		));
-		record.headers().add(new RecordHeader(
-				OrderCreatedEventV1ContractValidator.HEADER_EVENT_TYPE,
-				OrderCreatedEventV1ContractValidator.EVENT_TYPE_ORDER_CREATED.getBytes(StandardCharsets.UTF_8)
-		));
-		record.headers().add(new RecordHeader(
-				OrderCreatedEventV1ContractValidator.HEADER_SCHEMA_VERSION,
-				OrderCreatedEventV1ContractValidator.SUPPORTED_SCHEMA_VERSION_HEADER.getBytes(StandardCharsets.UTF_8)
-		));
+		ProducerRecord<Object, Object> record = OrderEventsKafkaTestFixtures.orderCreatedRecord(
+				TOPIC,
+				orderId,
+				eventId,
+				jsonPayload
+		);
 		kafkaTemplate.send(record).get(10, TimeUnit.SECONDS);
-	}
-
-	private String buildOrderCreatedJson(UUID eventId, UUID orderId, String currency, String totalAmount) {
-		ObjectNode root = (ObjectNode) jsonMapper.readTree(VALID_FIXTURE_JSON);
-		root.put("eventId", eventId.toString());
-		root.put("aggregateId", orderId.toString());
-		ObjectNode payload = (ObjectNode) root.get("payload");
-		payload.put("orderId", orderId.toString());
-		payload.put("currency", currency);
-		payload.put("totalAmount", totalAmount);
-		return jsonMapper.writeValueAsString(root);
-	}
-
-	private static String loadFixture(String classpathPath) {
-		try (InputStream stream = OrderEventsKafkaConsumerIT.class.getResourceAsStream(classpathPath)) {
-			if (stream == null) {
-				throw new IllegalStateException("Fixture not found on classpath: " + classpathPath);
-			}
-			return new String(stream.readAllBytes(), StandardCharsets.UTF_8).trim();
-		}
-		catch (IOException ex) {
-			throw new IllegalStateException("Failed to read fixture: " + classpathPath, ex);
-		}
 	}
 
 }

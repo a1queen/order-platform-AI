@@ -1,7 +1,5 @@
 package com.orderplatform.payment_service.infrastructure.kafka;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -29,10 +27,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class OrderCreatedEventV1ContractValidatorTest {
 
-	private static final String FIXTURE_PATH = "/fixtures/order-created.v1.valid.json";
 	private static final String FIXTURE_EVENT_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 	private static final String FIXTURE_ORDER_ID = "99999999-8888-7777-6666-555555555555";
-	private static final String VALID_FIXTURE_JSON = loadFixture(FIXTURE_PATH);
+	private static final String VALID_FIXTURE_JSON = OrderEventsKafkaTestFixtures.loadFixture(
+			OrderEventsKafkaTestFixtures.ORDER_CREATED_V1_FIXTURE_PATH
+	);
 
 	private final JsonMapper jsonMapper = JsonMapper.builder().build();
 	private final OrderCreatedEventV1ContractValidator validator = new OrderCreatedEventV1ContractValidator();
@@ -362,18 +361,6 @@ class OrderCreatedEventV1ContractValidatorTest {
 			case OrderCreatedEventV1ContractValidator.HEADER_SCHEMA_VERSION -> "1";
 			default -> throw new IllegalArgumentException("Unsupported required header: " + headerName);
 		};
-	}
-
-	private static String loadFixture(String classpathPath) {
-		try (InputStream stream = OrderCreatedEventV1ContractValidatorTest.class.getResourceAsStream(classpathPath)) {
-			if (stream == null) {
-				throw new IllegalStateException("Fixture not found on classpath: " + classpathPath);
-			}
-			return new String(stream.readAllBytes(), StandardCharsets.UTF_8).trim();
-		}
-		catch (IOException ex) {
-			throw new IllegalStateException("Failed to read fixture: " + classpathPath, ex);
-		}
 	}
 
 }

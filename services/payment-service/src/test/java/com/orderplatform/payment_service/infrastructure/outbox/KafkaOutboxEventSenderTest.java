@@ -1,6 +1,5 @@
 package com.orderplatform.payment_service.infrastructure.outbox;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -49,9 +48,13 @@ class KafkaOutboxEventSenderTest {
 		assertThat(record.topic()).isEqualTo("payment.events");
 		assertThat(record.key()).isEqualTo(ORDER_ID);
 		assertThat(record.value()).isEqualTo(PAYLOAD);
-		assertHeader(record, KafkaOutboxEventSender.HEADER_EVENT_ID, EVENT_ID);
-		assertHeader(record, KafkaOutboxEventSender.HEADER_EVENT_TYPE, "payment.succeeded");
-		assertHeader(record, KafkaOutboxEventSender.HEADER_SCHEMA_VERSION, "1");
+		OutboxTestSupport.assertSingleUtf8Header(record.headers(), KafkaOutboxEventSender.HEADER_EVENT_ID, EVENT_ID);
+		OutboxTestSupport.assertSingleUtf8Header(
+				record.headers(),
+				KafkaOutboxEventSender.HEADER_EVENT_TYPE,
+				"payment.succeeded"
+		);
+		OutboxTestSupport.assertSingleUtf8Header(record.headers(), KafkaOutboxEventSender.HEADER_SCHEMA_VERSION, "1");
 		assertThat(record.headers().toArray()).hasSize(3);
 	}
 
@@ -115,12 +118,6 @@ class KafkaOutboxEventSenderTest {
 		finally {
 			Thread.interrupted();
 		}
-	}
-
-	private static void assertHeader(ProducerRecord<Object, Object> record, String name, String expected) {
-		assertThat(record.headers().headers(name)).hasSize(1);
-		assertThat(record.headers().lastHeader(name).value())
-				.isEqualTo(expected.getBytes(StandardCharsets.UTF_8));
 	}
 
 	private static OutboxMessage message() {
