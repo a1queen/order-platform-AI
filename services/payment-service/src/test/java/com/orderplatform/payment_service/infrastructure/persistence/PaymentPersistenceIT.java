@@ -94,7 +94,12 @@ class PaymentPersistenceIT {
 				.query(String.class)
 				.list();
 		assertThat(indexNames)
-				.containsExactly("pk_payments", "pk_processed_events", "uk_payments_order_id");
+				.containsExactly(
+						"idx_processed_events_retention",
+						"pk_payments",
+						"pk_processed_events",
+						"uk_payments_order_id"
+				);
 
 		UUID plnOrderId = UUID.randomUUID();
 		PaymentChargeResult plnCharge = paymentGateway.charge(

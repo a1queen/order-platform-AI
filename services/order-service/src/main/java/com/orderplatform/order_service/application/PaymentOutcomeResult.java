@@ -5,7 +5,8 @@ import java.util.UUID;
 public sealed interface PaymentOutcomeResult
 		permits PaymentOutcomeResult.Applied,
 		PaymentOutcomeResult.SkippedDuplicateEvent,
-		PaymentOutcomeResult.SkippedSameOutcome {
+		PaymentOutcomeResult.SkippedSameOutcome,
+		PaymentOutcomeResult.SkippedLateFailure {
 
 	record Applied(UUID eventId, UUID orderId, PaymentOutcome outcome) implements PaymentOutcomeResult {
 	}
@@ -14,6 +15,9 @@ public sealed interface PaymentOutcomeResult
 	}
 
 	record SkippedSameOutcome(UUID eventId, UUID orderId, PaymentOutcome outcome) implements PaymentOutcomeResult {
+	}
+
+	record SkippedLateFailure(UUID eventId, UUID orderId) implements PaymentOutcomeResult {
 	}
 
 }

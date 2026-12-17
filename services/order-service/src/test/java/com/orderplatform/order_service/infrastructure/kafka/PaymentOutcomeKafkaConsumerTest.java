@@ -43,6 +43,10 @@ class PaymentOutcomeKafkaConsumerTest {
 			  }
 			}
 			""".formatted(EVENT_ID, ORDER_ID, PAYMENT_ID, ORDER_ID);
+	private static final String FAILED_EVENT_JSON = EVENT_JSON
+			.replace("payment.succeeded", "payment.failed")
+			.replace("\"status\": \"SUCCEEDED\"", "\"status\": \"FAILED\"")
+			.replace("\"providerReference\": \"provider-reference\",", "\"providerReference\": \"provider-reference\",\n    \"failureReason\": \"provider-declined\",");
 
 	@ParameterizedTest
 	@MethodSource("handlingResults")
@@ -64,6 +68,24 @@ class PaymentOutcomeKafkaConsumerTest {
 				"PLN",
 				java.time.Instant.parse("2026-05-01T12:35:01.654321Z")
 		));
+	}
+
+	@Test
+	void acknowledgesLateFailureNoOpResult() {
+		PaymentOutcomeHandler handler = mock(PaymentOutcomeHandler.class);
+		when(handler.handle(any(PaymentOutcomeCommand.class))).thenReturn(
+				new PaymentOutcomeResult.SkippedLateFailure(
+						java.util.UUID.fromString(EVENT_ID),
+						java.util.UUID.fromString(ORDER_ID)
+				)
+		);
+		PaymentOutcomeKafkaConsumer consumer = new PaymentOutcomeKafkaConsumer(
+				new PaymentOutcomeEventV1Validator(), handler
+		);
+
+		consumer.onPaymentOutcome(record("payment.failed", FAILED_EVENT_JSON));
+
+		verify(handler).handle(any(PaymentOutcomeCommand.class));
 	}
 
 	@Test

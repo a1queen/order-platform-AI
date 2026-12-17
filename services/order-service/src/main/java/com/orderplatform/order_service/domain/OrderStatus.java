@@ -3,5 +3,6 @@ package com.orderplatform.order_service.domain;
 public enum OrderStatus {
 	CREATED,
 	PAID,
-	PAYMENT_FAILED
+	PAYMENT_FAILED,
+	EXPIRED
 }

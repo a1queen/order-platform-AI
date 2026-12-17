@@ -80,20 +80,21 @@ public class JdbcPaymentOutcomeTransaction implements PaymentOutcomeTransaction 
 		}
 
 		@Override
-		public void updateOrderStatus(UUID orderId, OrderStatus status, Instant updatedAt) {
+		public void updateOrderStatus(UUID orderId, OrderStatus expectedStatus, OrderStatus status, Instant updatedAt) {
 			int updated = jdbcClient.sql("""
 					UPDATE orders
 					SET status = :status,
 					    updated_at = GREATEST(created_at, :updatedAt)
 					WHERE id = :orderId
-					  AND status = 'CREATED'
+					  AND status = :expectedStatus
 					""")
 					.param("status", status.name())
 					.param("updatedAt", toUtcMicros(updatedAt))
 					.param("orderId", orderId)
+					.param("expectedStatus", expectedStatus.name())
 					.update();
 			if (updated != 1) {
-				throw new IllegalStateException("Expected one created order to be updated (orderId=" + orderId + ")");
+				throw new IllegalStateException("Expected one order with the locked status to be updated (orderId=" + orderId + ")");
 			}
 		}
 
