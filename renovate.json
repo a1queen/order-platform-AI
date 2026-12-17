@@ -10,7 +10,9 @@
   "schedule": [
     "before 6am on the first day of the month"
   ],
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true
+  },
   "prConcurrentLimit": 3,
   "minimumReleaseAge": "3 days",
   "packageRules": [
