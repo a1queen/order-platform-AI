@@ -94,8 +94,8 @@ public class OrderCreatedEventV1ContractValidator {
 		String schemaVersionHeader = requireStrictTrimmedHeader(headers, HEADER_SCHEMA_VERSION);
 		if (!SUPPORTED_SCHEMA_VERSION_HEADER.equals(schemaVersionHeader)) {
 			throw new InboundEventContractException(
-					"Unsupported " + HEADER_SCHEMA_VERSION + " header '" + schemaVersionHeader
-							+ "' for event-type '" + EVENT_TYPE_ORDER_CREATED + "'; expected '"
+					"Unsupported " + HEADER_SCHEMA_VERSION + " header for event-type '"
+							+ EVENT_TYPE_ORDER_CREATED + "'; expected '"
 							+ SUPPORTED_SCHEMA_VERSION_HEADER + "'"
 			);
 		}
@@ -141,12 +141,12 @@ public class OrderCreatedEventV1ContractValidator {
 		}
 		if (!eventTypeHeader.equals(bodyEventType)) {
 			throw new InboundEventContractException(
-					"Cross-field eventType mismatch: header=" + eventTypeHeader + ", body=" + bodyEventType
+					"Cross-field eventType mismatch between header and payload"
 			);
 		}
 		if (bodySchemaVersion != SUPPORTED_SCHEMA_VERSION) {
 			throw new InboundEventContractException(
-					"Cross-field schemaVersion mismatch: header=" + schemaVersionHeader + ", body=" + bodySchemaVersion
+					"Cross-field schemaVersion mismatch between header and payload"
 			);
 		}
 
@@ -197,10 +197,24 @@ public class OrderCreatedEventV1ContractValidator {
 		List<Error> errors = orderCreatedV1Schema.validate(root);
 		if (!errors.isEmpty()) {
 			String summary = errors.stream()
-					.map(Error::toString)
+					.map(OrderCreatedEventV1ContractValidator::formatSchemaError)
+					.distinct()
 					.collect(Collectors.joining("; "));
 			throw new InboundEventContractException("JSON Schema validation failed: " + summary);
 		}
+	}
+
+	private static String formatSchemaError(Error error) {
+		String rawPath = (error.getInstanceLocation() != null) ? error.getInstanceLocation().toString() : "";
+		String path = rawPath.isEmpty() ? "/" : rawPath;
+		String constraint = error.getKeyword();
+		if (constraint == null || constraint.isBlank()) {
+			constraint = error.getMessageKey();
+		}
+		if (constraint == null || constraint.isBlank()) {
+			constraint = "schemaViolation";
+		}
+		return path + ": " + constraint;
 	}
 
 	private static void validateItems(JsonNode items) {

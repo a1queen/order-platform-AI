@@ -96,6 +96,7 @@ class OrderEventsKafkaConsumerIT {
 
 	@DynamicPropertySource
 	static void overrideConsumerGroupId(DynamicPropertyRegistry registry) {
+		registry.add("payment.kafka.consumer.enabled", () -> true);
 		registry.add("spring.kafka.consumer.group-id", () -> TEST_GROUP_ID);
 	}
 
