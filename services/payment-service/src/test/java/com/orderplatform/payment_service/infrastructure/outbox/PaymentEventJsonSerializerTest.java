@@ -1,10 +1,6 @@
 package com.orderplatform.payment_service.infrastructure.outbox;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.UncheckedIOException;
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -12,8 +8,6 @@ import java.util.UUID;
 import com.networknt.schema.Error;
 import com.networknt.schema.InputFormat;
 import com.networknt.schema.Schema;
-import com.networknt.schema.SchemaRegistry;
-import com.networknt.schema.SpecificationVersion;
 import com.orderplatform.payment_service.application.event.PaymentFailedEvent;
 import com.orderplatform.payment_service.application.event.PaymentSucceededEvent;
 import com.orderplatform.payment_service.domain.Money;
@@ -31,10 +25,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class PaymentEventJsonSerializerTest {
 
 	private static final UUID ORDER_ID = UUID.fromString("99999999-8888-7777-6666-555555555555");
-	private static final Schema PAYMENT_SUCCEEDED_V1_SCHEMA = loadSchema(
+	private static final Schema PAYMENT_SUCCEEDED_V1_SCHEMA = OutboxTestSupport.loadOfflineDraft202012Schema(
 			"/contracts/events/payment-succeeded.v1.schema.json"
 	);
-	private static final Schema PAYMENT_FAILED_V1_SCHEMA = loadSchema(
+	private static final Schema PAYMENT_FAILED_V1_SCHEMA = OutboxTestSupport.loadOfflineDraft202012Schema(
 			"/contracts/events/payment-failed.v1.schema.json"
 	);
 
@@ -189,29 +183,6 @@ class PaymentEventJsonSerializerTest {
 				context -> context.executionConfig(config -> config.formatAssertionsEnabled(true))
 		);
 		assertThat(errors).isEmpty();
-	}
-
-	private static Schema loadSchema(String classpathResource) {
-		String schemaJson = readClasspathResource(classpathResource);
-		SchemaRegistry registry = SchemaRegistry.withDefaultDialect(
-				SpecificationVersion.DRAFT_2020_12,
-				builder -> builder.schemaLoader(loader -> loader.fetchRemoteResources(false))
-		);
-		Schema schema = registry.getSchema(schemaJson, InputFormat.JSON);
-		schema.initializeValidators();
-		return schema;
-	}
-
-	private static String readClasspathResource(String classpathResource) {
-		try (InputStream inputStream = PaymentEventJsonSerializerTest.class.getResourceAsStream(classpathResource)) {
-			if (inputStream == null) {
-				throw new IllegalStateException("Required classpath resource not found: " + classpathResource);
-			}
-			return new String(inputStream.readAllBytes(), StandardCharsets.UTF_8);
-		}
-		catch (IOException ex) {
-			throw new UncheckedIOException("Failed to read classpath resource: " + classpathResource, ex);
-		}
 	}
 
 }

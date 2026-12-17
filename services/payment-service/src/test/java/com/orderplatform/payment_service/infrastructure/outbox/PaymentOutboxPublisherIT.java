@@ -1,7 +1,6 @@
 package com.orderplatform.payment_service.infrastructure.outbox;
 
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -30,7 +29,6 @@ import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
-import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -324,9 +322,21 @@ class PaymentOutboxPublisherIT {
 			assertThat(record.topic()).isEqualTo(TOPIC);
 			assertThat(record.key()).isEqualTo(orderId.toString());
 			assertThat(record.value()).isEqualTo(pending.payload());
-			assertHeader(record, KafkaOutboxEventSender.HEADER_EVENT_ID, pending.id().toString());
-			assertHeader(record, KafkaOutboxEventSender.HEADER_EVENT_TYPE, pending.eventType());
-			assertHeader(record, KafkaOutboxEventSender.HEADER_SCHEMA_VERSION, Integer.toString(pending.schemaVersion()));
+			OutboxTestSupport.assertSingleUtf8Header(
+					record.headers(),
+					KafkaOutboxEventSender.HEADER_EVENT_ID,
+					pending.id().toString()
+			);
+			OutboxTestSupport.assertSingleUtf8Header(
+					record.headers(),
+					KafkaOutboxEventSender.HEADER_EVENT_TYPE,
+					pending.eventType()
+			);
+			OutboxTestSupport.assertSingleUtf8Header(
+					record.headers(),
+					KafkaOutboxEventSender.HEADER_SCHEMA_VERSION,
+					Integer.toString(pending.schemaVersion())
+			);
 			assertThat(record.headers().toArray()).hasSize(3);
 
 			JsonNode envelope = JSON_MAPPER.readTree(record.value());
@@ -461,13 +471,6 @@ class PaymentOutboxPublisherIT {
 			}
 		}
 		throw new AssertionError("Expected payment event record for aggregateId=" + expectedKey);
-	}
-
-	private static void assertHeader(ConsumerRecord<String, String> record, String name, String expected) {
-		List<Header> headers = new ArrayList<>();
-		record.headers().headers(name).forEach(headers::add);
-		assertThat(headers).hasSize(1);
-		assertThat(headers.get(0).value()).isEqualTo(expected.getBytes(StandardCharsets.UTF_8));
 	}
 
 	private Instant nextAttemptAt(UUID id) {
