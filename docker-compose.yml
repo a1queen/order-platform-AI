@@ -20,7 +20,7 @@ services:
       retries: 10
 
   kafka:
-    image: apache/kafka:4.3.1
+    image: apache/kafka:4.4.0
     container_name: order-platform-kafka
     ports:
       - "9092:9092"
