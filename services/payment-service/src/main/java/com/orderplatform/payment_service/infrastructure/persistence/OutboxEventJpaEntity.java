@@ -19,7 +19,6 @@ import org.springframework.data.domain.Persistable;
 
 @Entity
 @Table(name = "outbox_events")
-@SuppressWarnings("unused")
 class OutboxEventJpaEntity implements Persistable<UUID> {
 
 	private static final int MAX_LAST_ERROR_LENGTH = 1024;
@@ -176,48 +175,12 @@ class OutboxEventJpaEntity implements Persistable<UUID> {
 		return id;
 	}
 
-	String getAggregateType() {
-		return aggregateType;
-	}
-
-	UUID getAggregateId() {
-		return aggregateId;
-	}
-
-	String getEventType() {
-		return eventType;
-	}
-
-	int getSchemaVersion() {
-		return schemaVersion;
-	}
-
-	String getPayload() {
-		return payload;
-	}
-
 	OutboxStatus getStatus() {
 		return status;
 	}
 
-	int getRetryCount() {
-		return retryCount;
-	}
-
 	Instant getNextAttemptAt() {
 		return nextAttemptAt;
-	}
-
-	Instant getCreatedAt() {
-		return createdAt;
-	}
-
-	Instant getPublishedAt() {
-		return publishedAt;
-	}
-
-	String getLastError() {
-		return lastError;
 	}
 
 	@Override

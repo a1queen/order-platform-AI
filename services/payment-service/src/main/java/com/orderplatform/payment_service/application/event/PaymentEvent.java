@@ -15,4 +15,8 @@ public sealed interface PaymentEvent permits PaymentSucceededEvent, PaymentFaile
 
 	Payment payment();
 
+	String eventType();
+
+	int schemaVersion();
+
 }

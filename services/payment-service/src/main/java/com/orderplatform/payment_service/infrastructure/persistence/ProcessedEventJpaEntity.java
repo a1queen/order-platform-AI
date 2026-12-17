@@ -65,20 +65,4 @@ class ProcessedEventJpaEntity implements Persistable<UUID> {
 		return isNew;
 	}
 
-	UUID getEventId() {
-		return eventId;
-	}
-
-	UUID getOrderId() {
-		return orderId;
-	}
-
-	String getEventType() {
-		return eventType;
-	}
-
-	Instant getProcessedAt() {
-		return processedAt;
-	}
-
 }
