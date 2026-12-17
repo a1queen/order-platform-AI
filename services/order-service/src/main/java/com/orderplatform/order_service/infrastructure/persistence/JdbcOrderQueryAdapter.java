@@ -3,8 +3,6 @@ package com.orderplatform.order_service.infrastructure.persistence;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -43,30 +41,25 @@ class JdbcOrderQueryAdapter implements OrderQueryPort {
 		Objects.requireNonNull(query, "query must not be null");
 
 		StringBuilder sql = new StringBuilder(ORDER_COLUMNS);
+		Map<String, Object> params = new HashMap<>();
 		if (query.customerId() != null) {
 			sql.append(" AND customer_id = :customerId");
+			params.put("customerId", query.customerId());
 		}
 		if (query.status() != null) {
 			sql.append(" AND status = :status");
+			params.put("status", query.status().name());
 		}
 		if (query.cursor() != null) {
 			sql.append(" AND (created_at, id) < (:cursorCreatedAt, :cursorId)");
+			params.put("cursorCreatedAt", JdbcTimestamps.toUtcMicros(query.cursor().createdAt()));
+			params.put("cursorId", query.cursor().id());
 		}
 		sql.append(" ORDER BY created_at DESC, id DESC LIMIT :fetchLimit");
+		params.put("fetchLimit", query.limit() + 1);
 
-		JdbcClient.StatementSpec statement = jdbcClient.sql(sql.toString());
-		if (query.customerId() != null) {
-			statement.param("customerId", query.customerId());
-		}
-		if (query.status() != null) {
-			statement.param("status", query.status().name());
-		}
-		if (query.cursor() != null) {
-			statement.param("cursorCreatedAt", toUtcMicros(query.cursor().createdAt()));
-			statement.param("cursorId", query.cursor().id());
-		}
-		List<OrderRow> queriedOrders = statement
-				.param("fetchLimit", query.limit() + 1)
+		List<OrderRow> queriedOrders = jdbcClient.sql(sql.toString())
+				.params(params)
 				.query((rs, _) -> new OrderRow(
 						rs.getObject("id", UUID.class),
 						rs.getObject("customer_id", UUID.class),
@@ -123,10 +116,6 @@ class JdbcOrderQueryAdapter implements OrderQueryPort {
 			itemsByOrderId.get(item.orderId()).add(new OrderItem(item.productId(), item.quantity(), item.unitPrice()));
 		}
 		return itemsByOrderId;
-	}
-
-	private static OffsetDateTime toUtcMicros(Instant instant) {
-		return OffsetDateTime.ofInstant(instant.truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC);
 	}
 
 	private record OrderRow(
